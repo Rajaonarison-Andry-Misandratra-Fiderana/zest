@@ -1,8 +1,13 @@
 //! The AST search engine. One tree-sitter-c parse per file; structural matching for
 //! every command. No text predicates — captures are compared in Rust, which keeps
 //! the queries trivial and the matching exact (no regex false positives).
+//!
+//! Performance: the query for a command is compiled ONCE (`prepare`) and shared
+//! across worker threads, and each thread reuses a single `Parser` (thread-local)
+//! instead of recreating one per file. `grep` skips parsing entirely.
 
 use crate::model::{Hit, Kind, Opts};
+use std::cell::RefCell;
 use tree_sitter::{Node, Parser, Query, QueryCursor};
 
 /// What the user asked pith to find.
@@ -18,29 +23,100 @@ pub enum Cmd {
     Grep(String),
 }
 
-/// Search one already-read file. `path` is the label used in hits.
-pub fn search_file(path: &str, src: &str, cmd: &Cmd, opts: &Opts) -> Vec<Hit> {
-    let mut parser = Parser::new();
-    if parser.set_language(&tree_sitter_c::language()).is_err() {
-        return Vec::new();
+thread_local! {
+    /// One parser per worker thread, language set once. Reused across every file the
+    /// thread handles — avoids a Parser::new + set_language on each of hundreds of files.
+    static PARSER: RefCell<Parser> = RefCell::new({
+        let mut p = Parser::new();
+        p.set_language(&tree_sitter_c::language())
+            .expect("load tree-sitter-c grammar");
+        p
+    });
+}
+
+// ── query sources (compiled once via `prepare`) ─────────────────────────────
+
+const DEFS_Q: &str = r#"
+    (function_definition declarator: (_) @decl) @fn
+    (declaration declarator: (function_declarator declarator: (_) @decl)) @proto
+    (struct_specifier name: (type_identifier) @decl) @agg
+    (union_specifier name: (type_identifier) @decl) @agg
+    (enum_specifier name: (type_identifier) @decl) @agg
+    (type_definition declarator: (_) @decl) @td
+    (preproc_def name: (identifier) @decl) @macro
+    (preproc_function_def name: (identifier) @decl) @macro
+"#;
+const REFS_Q: &str = r#"
+    (identifier) @id
+    (field_identifier) @id
+    (type_identifier) @id
+"#;
+const CALLS_Q: &str = r#"(call_expression function: (_) @fn arguments: (argument_list) @args) @call"#;
+const WRITES_Q: &str = r#"
+    (assignment_expression left: (_) @lhs) @w
+    (init_declarator declarator: (_) @lhs) @w
+    (update_expression argument: (_) @lhs) @w
+"#;
+const MEMBERS_Q: &str = r#"
+    (struct_specifier name: (type_identifier) @n body: (field_declaration_list) @body)
+    (union_specifier  name: (type_identifier) @n body: (field_declaration_list) @body)
+"#;
+
+fn query_src(cmd: &Cmd) -> Option<&'static str> {
+    Some(match cmd {
+        Cmd::Defs(_) | Cmd::Sig(_) => DEFS_Q,
+        Cmd::Refs(_) => REFS_Q,
+        Cmd::Callers(_) | Cmd::Calls(_) => CALLS_Q,
+        Cmd::Writes(_) => WRITES_Q,
+        Cmd::Members(_) => MEMBERS_Q,
+        Cmd::Grep(_) => return None,
+    })
+}
+
+/// A command with its query compiled once. Sync — safe to share by reference across
+/// the rayon worker pool.
+pub struct Prepared {
+    pub cmd: Cmd,
+    query: Option<Query>,
+}
+
+/// Compile the command's query a single time up front.
+pub fn prepare(cmd: Cmd) -> Prepared {
+    let lang = tree_sitter_c::language();
+    let query = query_src(&cmd).and_then(|s| Query::new(&lang, s).ok());
+    Prepared { cmd, query }
+}
+
+/// Search one already-read file with a prepared command. `path` labels the hits.
+pub fn search_file(path: &str, src: &str, prep: &Prepared, opts: &Opts) -> Vec<Hit> {
+    let mut hits = Vec::new();
+
+    // grep needs no AST — read lines directly, skip the parse cost entirely.
+    if let Cmd::Grep(pat) = &prep.cmd {
+        grep(src.as_bytes(), path, pat, &mut hits);
+        return hits;
     }
-    let tree = match parser.parse(src, None) {
+
+    let tree = match PARSER.with(|p| p.borrow_mut().parse(src, None)) {
         Some(t) => t,
-        None => return Vec::new(),
+        None => return hits,
     };
     let root = tree.root_node();
     let bytes = src.as_bytes();
-    let mut hits = Vec::new();
+    let q = match &prep.query {
+        Some(q) => q,
+        None => return hits,
+    };
 
-    match cmd {
-        Cmd::Defs(name) => defs(root, bytes, path, name, &mut hits, false),
-        Cmd::Sig(name) => defs(root, bytes, path, name, &mut hits, true),
-        Cmd::Refs(name) => refs(root, bytes, path, name, &mut hits),
-        Cmd::Callers(name) => calls(root, bytes, path, name, opts, true, &mut hits),
-        Cmd::Calls(name) => calls(root, bytes, path, name, opts, false, &mut hits),
-        Cmd::Writes(name) => writes(root, bytes, path, name, &mut hits),
-        Cmd::Members(name) => members(root, bytes, path, name, &mut hits),
-        Cmd::Grep(pat) => grep(bytes, path, pat, &mut hits),
+    match &prep.cmd {
+        Cmd::Defs(name) => defs(q, root, bytes, path, name, &mut hits, false),
+        Cmd::Sig(name) => defs(q, root, bytes, path, name, &mut hits, true),
+        Cmd::Refs(name) => refs(q, root, bytes, path, name, &mut hits),
+        Cmd::Callers(name) => calls(q, root, bytes, path, name, opts, true, &mut hits),
+        Cmd::Calls(name) => calls(q, root, bytes, path, name, opts, false, &mut hits),
+        Cmd::Writes(name) => writes(q, root, bytes, path, name, &mut hits),
+        Cmd::Members(name) => members(q, root, bytes, path, name, &mut hits),
+        Cmd::Grep(_) => unreachable!(),
     }
     hits
 }
@@ -70,15 +146,10 @@ fn src_line(src: &[u8], row: usize) -> String {
     }
 }
 
-fn run<'a>(q: &str, root: Node<'a>, src: &'a [u8], mut f: impl FnMut(&tree_sitter::QueryMatch, &Query)) {
-    let lang = tree_sitter_c::language();
-    let query = match Query::new(&lang, q) {
-        Ok(q) => q,
-        Err(_) => return,
-    };
+fn run_q<'a>(query: &'a Query, root: Node<'a>, src: &'a [u8], mut f: impl FnMut(&tree_sitter::QueryMatch, &Query)) {
     let mut cur = QueryCursor::new();
-    for m in cur.matches(&query, root, src) {
-        f(&m, &query);
+    for m in cur.matches(query, root, src) {
+        f(&m, query);
     }
 }
 
@@ -130,20 +201,9 @@ fn enclosing_fn(n: Node, src: &[u8]) -> Option<String> {
 
 // ── commands ───────────────────────────────────────────────────────────────
 
-fn defs(root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>, sig: bool) {
+fn defs(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>, sig: bool) {
     let kind = if sig { Kind::Sig } else { Kind::Def };
-    // functions (definitions + prototypes), structs/unions/enums, typedefs, macros
-    let q = r#"
-        (function_definition declarator: (_) @decl) @fn
-        (declaration declarator: (function_declarator declarator: (_) @decl)) @proto
-        (struct_specifier name: (type_identifier) @decl) @agg
-        (union_specifier name: (type_identifier) @decl) @agg
-        (enum_specifier name: (type_identifier) @decl) @agg
-        (type_definition declarator: (_) @decl) @td
-        (preproc_def name: (identifier) @decl) @macro
-        (preproc_function_def name: (identifier) @decl) @macro
-    "#;
-    run(q, root, src, |m, query| {
+    run_q(q, root, src, |m, query| {
         let decl = match cap(m, query, "decl") {
             Some(n) => n,
             None => return,
@@ -178,7 +238,6 @@ fn defs(root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>, sig
 /// body's opening brace. Never the body — that's the whole point of `sig`.
 fn emit_sig(path: &str, node: Node, src: &[u8], rank: u8, hits: &mut Vec<Hit>) {
     let start = node.start_byte();
-    // signature end = body start for functions, else the node end (capped).
     let end = node
         .child_by_field_name("body")
         .map(|b| b.start_byte())
@@ -189,7 +248,6 @@ fn emit_sig(path: &str, node: Node, src: &[u8], rank: u8, hits: &mut Vec<Hit>) {
         sig_txt.truncate(240);
         sig_txt.push('…');
     }
-    // adjacent doc comment: previous sibling comment ending right above the node.
     let mut doc = None;
     if let Some(prev) = node.prev_sibling() {
         if prev.kind() == "comment" && node.start_position().row.saturating_sub(prev.end_position().row) <= 1 {
@@ -209,13 +267,8 @@ fn emit_sig(path: &str, node: Node, src: &[u8], rank: u8, hits: &mut Vec<Hit>) {
     });
 }
 
-fn refs(root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
-    let q = r#"
-        (identifier) @id
-        (field_identifier) @id
-        (type_identifier) @id
-    "#;
-    run(q, root, src, |m, query| {
+fn refs(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
         if let Some(n) = cap(m, query, "id") {
             if text(n, src) == name {
                 let (line, col, t) = line_of(n, src);
@@ -225,14 +278,12 @@ fn refs(root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
     });
 }
 
-fn calls(root: Node, src: &[u8], path: &str, name: &str, opts: &Opts, caller_mode: bool, hits: &mut Vec<Hit>) {
-    let q = r#"(call_expression function: (_) @fn arguments: (argument_list) @args) @call"#;
-    run(q, root, src, |m, query| {
+fn calls(q: &Query, root: Node, src: &[u8], path: &str, name: &str, opts: &Opts, caller_mode: bool, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
         let fnode = match cap(m, query, "fn") {
             Some(n) => n,
             None => return,
         };
-        // function target: bare identifier, or the field of obj->method()
         let target = match fnode.kind() {
             "identifier" => text(fnode, src).to_string(),
             "field_expression" => fnode
@@ -244,7 +295,6 @@ fn calls(root: Node, src: &[u8], path: &str, name: &str, opts: &Opts, caller_mod
         if target != name {
             return;
         }
-        // optional argument-substring filter (e.g. calls set_enabled --arg true)
         if let Some(sub) = &opts.arg {
             let args = cap(m, query, "args").map(|a| text(a, src)).unwrap_or("");
             if !args.contains(sub.as_str()) {
@@ -259,14 +309,8 @@ fn calls(root: Node, src: &[u8], path: &str, name: &str, opts: &Opts, caller_mod
     });
 }
 
-fn writes(root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
-    // Candidate lvalue-producing nodes; the written symbol is resolved in Rust.
-    let q = r#"
-        (assignment_expression left: (_) @lhs) @w
-        (init_declarator declarator: (_) @lhs) @w
-        (update_expression argument: (_) @lhs) @w
-    "#;
-    run(q, root, src, |m, query| {
+fn writes(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
         let lhs = match cap(m, query, "lhs") {
             Some(n) => n,
             None => return,
@@ -286,12 +330,8 @@ fn writes(root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
 
 /// Fields of a struct/union — one line each, so an agent can learn a type's shape
 /// without reading (and paying for) the whole definition.
-fn members(root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
-    let q = r#"
-        (struct_specifier name: (type_identifier) @n body: (field_declaration_list) @body)
-        (union_specifier  name: (type_identifier) @n body: (field_declaration_list) @body)
-    "#;
-    run(q, root, src, |m, query| {
+fn members(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
         let nn = match cap(m, query, "n") {
             Some(n) => n,
             None => return,

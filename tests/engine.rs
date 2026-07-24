@@ -4,7 +4,7 @@
 //! trustworthy for an agent: right lines, no false positives, def-before-proto.
 
 use pith::model::{Kind, Opts};
-use pith::query::{search_file, Cmd};
+use pith::query::{prepare, search_file, Cmd};
 
 const SRC: &str = r#"
 /* doc for foo */
@@ -29,7 +29,7 @@ void caller_fn(void) {
 "#;
 
 fn find(cmd: Cmd) -> Vec<pith::model::Hit> {
-    search_file("t.c", SRC, &cmd, &Opts::default())
+    search_file("t.c", SRC, &prepare(cmd), &Opts::default())
 }
 
 #[test]
@@ -72,7 +72,7 @@ fn writes_catches_assign_compound_and_field() {
 fn calls_arg_filter() {
     let mut opts = Opts::default();
     opts.arg = Some("true".into());
-    let hits = search_file("t.c", SRC, &Cmd::Calls("bar".into()), &opts);
+    let hits = search_file("t.c", SRC, &prepare(Cmd::Calls("bar".into())), &opts);
     assert_eq!(hits.len(), 1, "arg filter should keep only the true call");
     assert_eq!(hits[0].line, 11);
 }
@@ -87,7 +87,7 @@ fn callers_labels_enclosing_fn() {
 
 #[test]
 fn sig_has_no_body() {
-    let hits = search_file("t.c", SRC, &Cmd::Sig("foo".into()), &Opts::default());
+    let hits = search_file("t.c", SRC, &prepare(Cmd::Sig("foo".into())), &Opts::default());
     let def = hits.iter().find(|h| h.line == 6).unwrap();
     assert!(!def.text.contains('{'), "sig leaked the body: {}", def.text);
     assert!(def.text.contains("foo(int a)"), "sig malformed: {}", def.text);

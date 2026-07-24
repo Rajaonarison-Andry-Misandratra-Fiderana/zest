@@ -125,8 +125,9 @@ fn main() {
     let files = walk::collect(root, &opts);
     let n_files = files.len();
 
-    // Parse + search every file in parallel; each thread owns its parser. Queries
-    // are recompiled per file (cheap for tree-sitter) to keep the code lock-free.
+    // Compile the command's query ONCE, then parse + search every file in parallel.
+    // Each worker thread reuses a single parser (thread-local inside search_file).
+    let prep = query::prepare(cmd);
     let hits: Vec<model::Hit> = files
         .par_iter()
         .flat_map(|p| {
@@ -135,7 +136,7 @@ fn main() {
                 Err(_) => return Vec::new(),
             };
             let label = p.strip_prefix("./").unwrap_or(p).to_string_lossy().to_string();
-            query::search_file(&label, &src, &cmd, &opts)
+            query::search_file(&label, &src, &prep, &opts)
         })
         .collect();
 
