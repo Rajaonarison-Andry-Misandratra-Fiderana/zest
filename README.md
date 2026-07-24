@@ -31,6 +31,9 @@ git clone <this> pith && cd pith && ./install.sh      # → ~/.local/bin/pith
 
 Needs a Rust toolchain (`cargo`). No runtime deps, no index, no daemon.
 
+**Full reference: [`docs/USAGE.md`](docs/USAGE.md)** — every command, flag, the output
+contract, exit codes, recipes, and an agent decision table. Kept in sync with the code.
+
 ## Commands
 
 | Command | Answers |
