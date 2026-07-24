@@ -139,6 +139,10 @@ Flags come **after** the command and name: `pith refs isoverview --count`, not
 - **Truncation is always announced** (`… +N more`) — never silent. What you didn't
   see, you were told about.
 - **Dedup:** at most one hit per `path:line`.
+- **No silent skips:** files are read as bytes and lossy-decoded, so a non-UTF-8 file
+  is still searched. Only a genuine IO error skips a file, and that prints
+  `pith: warning: N file(s) unreadable, skipped` to stderr — so a `0` result means
+  "searched, not found", never "wasn't searched".
 
 ### Text format
 ```

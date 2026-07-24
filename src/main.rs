@@ -11,6 +11,7 @@ use pith::{model, output, query, walk};
 use rayon::prelude::*;
 use std::path::Path;
 use std::process::exit;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const HELP: &str = r#"pith — AST-aware code search for agents (C-first, indexless)
 
@@ -128,17 +129,30 @@ fn main() {
     // Compile the command's query ONCE, then parse + search every file in parallel.
     // Each worker thread reuses a single parser (thread-local inside search_file).
     let prep = query::prepare(cmd);
+    let skipped = AtomicUsize::new(0);
     let hits: Vec<model::Hit> = files
         .par_iter()
         .flat_map(|p| {
-            let src = match std::fs::read_to_string(p) {
-                Ok(s) => s,
-                Err(_) => return Vec::new(),
+            // Read as bytes + lossy-decode so a non-UTF-8 file is still searched
+            // instead of silently dropped. Only a real IO error skips a file — and
+            // that is counted + reported, so a "0 hits" result is trustworthy.
+            let bytes = match std::fs::read(p) {
+                Ok(b) => b,
+                Err(_) => {
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                    return Vec::new();
+                }
             };
+            let src = String::from_utf8_lossy(&bytes);
             let label = p.strip_prefix("./").unwrap_or(p).to_string_lossy().to_string();
             query::search_file(&label, &src, &prep, &opts)
         })
         .collect();
+
+    let n_skipped = skipped.load(Ordering::Relaxed);
+    if n_skipped > 0 {
+        eprintln!("pith: warning: {} file(s) unreadable, skipped", n_skipped);
+    }
 
     exit(output::emit(hits, &opts, n_files));
 }
