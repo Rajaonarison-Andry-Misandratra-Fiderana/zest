@@ -128,6 +128,7 @@ fn main() {
         "members" | "fields" => Cmd::Members(name),
         "show" | "src" => Cmd::Show(name),
         "dispatch" => Cmd::Dispatch(name),
+        "grep" => Cmd::Grep(name),
         // bundle: one quoted "A B C" or several args → show each in a single pass.
         "bundle" => {
             let mut names: Vec<String> =

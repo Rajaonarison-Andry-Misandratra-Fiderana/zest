@@ -74,6 +74,16 @@ fn writes_catches_assign_compound_and_field() {
 }
 
 #[test]
+fn writes_matches_full_access_path() {
+    // `obj->field = 7;` (line 10) must match BOTH the leaf name and the full path as
+    // typed — the struct.member blind spot from field reports.
+    let dotted = find(Cmd::Writes("obj->field".into()));
+    assert!(dotted.iter().any(|h| h.line == 10), "arrow path not matched: {:?}", dotted.iter().map(|h| h.line).collect::<Vec<_>>());
+    let leaf = find(Cmd::Writes("field".into()));
+    assert!(leaf.iter().any(|h| h.line == 10), "leaf still works");
+}
+
+#[test]
 fn calls_arg_filter() {
     let mut opts = Opts::default();
     opts.arg = Some("true".into());

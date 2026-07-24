@@ -138,6 +138,11 @@ fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {
     n.utf8_text(src).unwrap_or("")
 }
 
+/// Collapse all whitespace, so `a->b . c` and `a->b.c` compare equal.
+fn strip_ws(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
 fn line_of(n: Node, src: &[u8]) -> (usize, usize, String) {
     let sp = n.start_position();
     let line = src_line(src, sp.row);
@@ -326,11 +331,14 @@ fn writes(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut 
             Some(n) => n,
             None => return,
         };
-        let got = match base_ident(lhs, src) {
-            Some((_, s)) => s,
-            None => return,
-        };
-        if got != name {
+        // Match either the LEAF written symbol (`veilwin`) OR the full access path as
+        // typed (`G.veilwin`, `c->animation.action`) — whitespace-insensitive. A query
+        // containing `.`/`->`/`[` is treated as a path; a bare name matches the leaf.
+        let leaf = base_ident(lhs, src).map(|(_, s)| s);
+        let full = strip_ws(text(lhs, src));
+        let want = strip_ws(name);
+        let matched = leaf.as_deref() == Some(name) || full == want;
+        if !matched {
             return;
         }
         let w = cap(m, query, "w").unwrap_or(lhs);

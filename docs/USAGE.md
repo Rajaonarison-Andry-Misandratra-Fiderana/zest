@@ -81,7 +81,9 @@ src/overview/taskview.h:1217: wlr_scene_node_set_enabled(&c->scene->node, hide ?
 
 ### `pith writes <name>`
 Every **mutation** of a variable or struct field: `=`, compound `+=` etc., `++`/`--`,
-and initialisers. Resolves the written symbol through `*p`, `a[i]`, `a->b.c`.
+and initialisers. Resolves the written symbol through `*p`, `a[i]`, `a->b.c`. Accepts
+either the **leaf** field name (`veilwin`) or the **full access path as typed**
+(`G.veilwin`, `c->animation.action`) — whitespace-insensitive.
 ```
 pith writes plane_slide_hidden
 src/animation/tag_slide.h:67: c->plane_slide_hidden = false;
