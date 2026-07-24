@@ -41,6 +41,7 @@ Needs a Rust toolchain (`cargo`). No runtime deps, no index, no daemon.
 | `pith callers <fn>`   | call sites, each labelled with its enclosing function |
 | `pith calls <fn>`     | call sites; `--arg <substr>` filters by an argument |
 | `pith writes <name>`  | assignments / `++` / `--` / inits that mutate a var or field |
+| `pith members <struct>` | fields of a struct/union, one line each |
 | `pith grep <pattern>` | literal substring fallback, same output contract |
 
 ## Options

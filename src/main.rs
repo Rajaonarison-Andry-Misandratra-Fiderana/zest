@@ -24,6 +24,7 @@ COMMANDS
     callers <fn>         call sites, each labelled with its enclosing function
     calls  <fn>          call sites (use --arg to filter by an argument)
     writes <name>        assignments / ++ / -- / inits that mutate a var or field
+    members <struct>     fields of a struct/union, one line each
     grep   <pattern>     literal substring fallback, same output contract
 
 OPTIONS
@@ -112,6 +113,7 @@ fn main() {
         "callers" => Cmd::Callers(name),
         "calls" | "call" => Cmd::Calls(name),
         "writes" | "write" => Cmd::Writes(name),
+        "members" | "fields" => Cmd::Members(name),
         "grep" => Cmd::Grep(name),
         other => {
             eprintln!("pith: unknown command '{}'. See --help.", other);

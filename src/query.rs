@@ -14,6 +14,7 @@ pub enum Cmd {
     Callers(String),
     Calls(String),
     Writes(String),
+    Members(String),
     Grep(String),
 }
 
@@ -38,6 +39,7 @@ pub fn search_file(path: &str, src: &str, cmd: &Cmd, opts: &Opts) -> Vec<Hit> {
         Cmd::Callers(name) => calls(root, bytes, path, name, opts, true, &mut hits),
         Cmd::Calls(name) => calls(root, bytes, path, name, opts, false, &mut hits),
         Cmd::Writes(name) => writes(root, bytes, path, name, &mut hits),
+        Cmd::Members(name) => members(root, bytes, path, name, &mut hits),
         Cmd::Grep(pat) => grep(bytes, path, pat, &mut hits),
     }
     hits
@@ -279,6 +281,35 @@ fn writes(root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
         let w = cap(m, query, "w").unwrap_or(lhs);
         let (line, col, t) = line_of(w, src);
         hits.push(Hit::new(path, line, col, Kind::Write, t));
+    });
+}
+
+/// Fields of a struct/union — one line each, so an agent can learn a type's shape
+/// without reading (and paying for) the whole definition.
+fn members(root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    let q = r#"
+        (struct_specifier name: (type_identifier) @n body: (field_declaration_list) @body)
+        (union_specifier  name: (type_identifier) @n body: (field_declaration_list) @body)
+    "#;
+    run(q, root, src, |m, query| {
+        let nn = match cap(m, query, "n") {
+            Some(n) => n,
+            None => return,
+        };
+        if text(nn, src) != name {
+            return;
+        }
+        let body = match cap(m, query, "body") {
+            Some(b) => b,
+            None => return,
+        };
+        let mut c = body.walk();
+        for child in body.named_children(&mut c) {
+            if child.kind() == "field_declaration" {
+                let (line, col, t) = line_of(child, src);
+                hits.push(Hit::new(path, line, col, Kind::Def, t));
+            }
+        }
     });
 }
 

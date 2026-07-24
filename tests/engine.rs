@@ -95,6 +95,13 @@ fn sig_has_no_body() {
 }
 
 #[test]
+fn members_lists_fields() {
+    let hits = find(Cmd::Members("Widget".into()));
+    assert_eq!(hits.len(), 1, "Widget has one field");
+    assert!(hits[0].text.contains("int w"), "field text: {}", hits[0].text);
+}
+
+#[test]
 fn refs_no_substring_false_positive() {
     // "foo" must not match a hypothetical "foobar"; exact identifier only.
     let hits = find(Cmd::Refs("foo".into()));
