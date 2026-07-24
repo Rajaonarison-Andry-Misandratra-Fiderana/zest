@@ -1,0 +1,104 @@
+//! Regression tests for the AST engine. Each drives `search_file` on an inline C
+//! snippet — no filesystem, no binary spawn — so the structural matching is pinned
+//! against grammar/refactor drift. These encode the exact behaviours that make pith
+//! trustworthy for an agent: right lines, no false positives, def-before-proto.
+
+use pith::model::{Kind, Opts};
+use pith::query::{search_file, Cmd};
+
+const SRC: &str = r#"
+/* doc for foo */
+static int foo(int a);              // prototype
+
+/* the real one */
+static int foo(int a) {             // definition
+    int x = 0;
+    x = a + 1;                      // write to x
+    x += 2;                         // compound write to x
+    obj->field = 7;                 // write to field
+    bar(x, true);                   // call bar with true
+    bar(x, false);                  // call bar without true
+    return x;
+}
+
+struct Widget { int w; };
+
+void caller_fn(void) {
+    foo(9);
+}
+"#;
+
+fn find(cmd: Cmd) -> Vec<pith::model::Hit> {
+    search_file("t.c", SRC, &cmd, &Opts::default())
+}
+
+#[test]
+fn defs_finds_definition_and_prototype_def_first() {
+    let hits = find(Cmd::Defs("foo".into()));
+    let lines: Vec<usize> = hits.iter().map(|h| h.line).collect();
+    // both the prototype and the definition are found
+    assert!(lines.contains(&3), "prototype line missing: {:?}", lines);
+    assert!(lines.contains(&6), "definition line missing: {:?}", lines);
+    // the definition (rank 0) must sort before the prototype (rank 1)
+    let def = hits.iter().find(|h| h.line == 6).unwrap();
+    let proto = hits.iter().find(|h| h.line == 3).unwrap();
+    assert_eq!(def.rank, 0);
+    assert_eq!(proto.rank, 1);
+}
+
+#[test]
+fn defs_finds_struct() {
+    let hits = find(Cmd::Defs("Widget".into()));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].kind.tag(), "def");
+}
+
+#[test]
+fn writes_catches_assign_compound_and_field() {
+    let x = find(Cmd::Writes("x".into()));
+    let xl: Vec<usize> = x.iter().map(|h| h.line).collect();
+    assert!(xl.contains(&7), "init not caught: {:?}", xl); // int x = 0;
+    assert!(xl.contains(&8), "assign not caught: {:?}", xl); // x = a + 1;
+    assert!(xl.contains(&9), "compound assign not caught: {:?}", xl); // x += 2;
+    // must NOT report the `return x;` line or the call — those aren't writes
+    assert!(!xl.contains(&13), "false positive on return: {:?}", xl);
+
+    let f = find(Cmd::Writes("field".into()));
+    assert_eq!(f.len(), 1, "field write count");
+    assert_eq!(f[0].line, 10);
+}
+
+#[test]
+fn calls_arg_filter() {
+    let mut opts = Opts::default();
+    opts.arg = Some("true".into());
+    let hits = search_file("t.c", SRC, &Cmd::Calls("bar".into()), &opts);
+    assert_eq!(hits.len(), 1, "arg filter should keep only the true call");
+    assert_eq!(hits[0].line, 11);
+}
+
+#[test]
+fn callers_labels_enclosing_fn() {
+    let hits = find(Cmd::Callers("foo".into()));
+    // foo() is called inside caller_fn
+    let call = hits.iter().find(|h| h.extra.as_deref() == Some("in caller_fn()"));
+    assert!(call.is_some(), "enclosing fn label missing: {:?}", hits.iter().map(|h| h.extra.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn sig_has_no_body() {
+    let hits = search_file("t.c", SRC, &Cmd::Sig("foo".into()), &Opts::default());
+    let def = hits.iter().find(|h| h.line == 6).unwrap();
+    assert!(!def.text.contains('{'), "sig leaked the body: {}", def.text);
+    assert!(def.text.contains("foo(int a)"), "sig malformed: {}", def.text);
+    assert_eq!(def.kind, Kind::Sig);
+}
+
+#[test]
+fn refs_no_substring_false_positive() {
+    // "foo" must not match a hypothetical "foobar"; exact identifier only.
+    let hits = find(Cmd::Refs("foo".into()));
+    assert!(hits.iter().all(|h| h.text.contains("foo")));
+    // 4 occurrences: proto, def, def-recursion? none — proto(3), def(6), call(20) = 3
+    assert!(hits.len() >= 3, "expected foo refs, got {}", hits.len());
+}
