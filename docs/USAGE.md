@@ -216,7 +216,13 @@ deterministic, capped, and cheap. The machine filters; you pay only for signal.
 
 - C/C++ only (tree-sitter-c). Other grammars can be added behind the same interface.
 - `grep` is literal (no regex).
+- **Searches under the current directory only.** pith walks `.` — run it from the
+  repo root, not a subdir, or a sibling directory (e.g. `lemonctl/` while you're in
+  `src/`) is out of scope and yields a silent-looking `0`. The no-match message names
+  the root it searched (`… under /abs/path`) so a wrong-cwd `0` is diagnosable.
 - Indexless: re-parses on each run (~0.39 s on a 251-file tree, fully parallel;
   `grep` ~17 ms as it skips parsing). No staleness, no daemon — a deliberate trade.
+- `grep` is a raw substring scan and matches string literals fine (reports of "0 on a
+  literal" traced to cwd scope above, not literal handling — pinned by a regression test).
 - `writes` tracks value mutation, not aliasing (e.g. `&x` passed to a function that
   mutates through the pointer is not reported as a write).

@@ -32,7 +32,13 @@ pub fn emit(mut hits: Vec<Hit>, opts: &Opts, src_files: usize) -> i32 {
     hits.dedup_by(|a, b| a.path == b.path && a.line == b.line);
 
     if hits.is_empty() {
-        eprintln!("pith: no match (searched {} files)", src_files);
+        // Report WHERE we searched: pith only walks under the current directory, so a
+        // 0-result from the wrong cwd (target dir is a sibling, not a descendant) is a
+        // real trap. Naming the root makes it diagnosable instead of silent.
+        let root = std::env::current_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| ".".into());
+        eprintln!("pith: no match (searched {} files under {})", src_files, root);
         return 1;
     }
 

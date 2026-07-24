@@ -26,6 +26,8 @@ struct Widget { int w; };
 void caller_fn(void) {
     foo(9);
 }
+
+const char *MARKER = "ctx-literal-42";
 "#;
 
 fn find(cmd: Cmd) -> Vec<pith::model::Hit> {
@@ -92,6 +94,16 @@ fn sig_has_no_body() {
     assert!(!def.text.contains('{'), "sig leaked the body: {}", def.text);
     assert!(def.text.contains("foo(int a)"), "sig malformed: {}", def.text);
     assert_eq!(def.kind, Kind::Sig);
+}
+
+#[test]
+fn grep_matches_string_literal() {
+    // Regression: grep is a raw substring scan, so a quoted string literal is found
+    // exactly like any other text. (Field reports of "grep 0 on a literal" were cwd
+    // scope, not a literal-handling gap.)
+    let hits = search_file("t.c", SRC, &prepare(Cmd::Grep("\"ctx-literal-42\"".into())), &Opts::default());
+    assert_eq!(hits.len(), 1, "string literal not found by grep");
+    assert!(hits[0].text.contains("MARKER"));
 }
 
 #[test]
