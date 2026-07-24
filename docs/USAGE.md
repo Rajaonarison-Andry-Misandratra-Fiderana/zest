@@ -104,6 +104,62 @@ src/lemon.c:385: Monitor *mon;
 …
 ```
 
+### `pith show <name>`  (alias `src`)
+The **verbatim, line-numbered body** of a symbol — a function, struct, enum, typedef,
+or macro. Kills the follow-up `Read` after a `defs`: pith already knows the bounds.
+Prefers a real definition over a prototype. Long bodies are capped (announced).
+```
+pith show ws_active_slot
+src/lemon.c:1598:
+1598	static int ws_active_slot(Monitor *m) {
+1599		return (int)get_tags_first_tag_num(m->tagset[m->seltags]);
+1600	}
+```
+
+### `pith bundle "A B C"`
+`show` several symbols in **one pass** — codegraph-style multi-symbol fetch without
+N round-trips. Accepts a single quoted list or several arguments.
+```
+pith bundle "ws_active_slot ws_highest_occupied"
+```
+
+### `pith dispatch <fn>`
+Every site where `fn` is used **as a value, not called**: assigned to a struct field
+or listener (`.notify = fn`), passed as `&fn`, placed in an ops table, or handed to a
+registration macro (`LISTEN(..., fn)`). This is the **indirect-dispatch wiring** that
+both `grep` and a direct `callers` miss — in a callback-heavy Wayland codebase it's
+where the real edge lives. Designated initializers are labelled with the field wired.
+```
+pith dispatch commitnotify
+src/lifecycle/xdg.h:50: LISTEN(&…->events.commit, &c->commit, commitnotify);
+```
+
+### `pith path <from> <to>`
+The **shortest direct-call chain** from one function to another, with the call site at
+each hop. Answers "how does control get from A to B". Traverses resolvable direct
+calls only — indirect dispatch is not followed (use `dispatch` to find those hops).
+```
+pith path buttonpress ws_collapse
+buttonpress
+  → keypress            (src/input/button.h:26)
+  → …
+  → ws_collapse         (src/lifecycle/client.h:316)
+```
+Exit 1 (message on stderr) when there is no direct-call path.
+
+### `pith impact <fn>`
+**Reverse reachability** — every function that transitively reaches `fn`, with its
+hop-distance, plus whether any caller (or `fn`) is a test. The blast radius to check
+before editing.
+```
+pith impact ws_collapse
+impact of ws_collapse — 9 functions reach it (max depth 4); NO covering test found
+  1  overview_collapse_if_empty   src/overview/taskview.h:1577
+  1  unmapnotify                  src/lifecycle/client.h:69
+  2  overview_resync              src/overview/taskview.h:1548
+  …
+```
+
 ### `pith grep <pattern>`
 Literal substring fallback with the same output contract. No AST parse (fast), no
 regex (exact, predictable). Use when the target isn't a symbol.
@@ -199,13 +255,21 @@ pith members Monitor
 |---|---|
 | "who writes / assigns X", "all mutations of a field" | `pith writes X` |
 | "every call to F with argument A" | `pith calls F --arg A` |
-| "who calls F" | `pith callers F` |
+| "who calls F" (direct) | `pith callers F` |
+| "who wires F as a callback" (indirect dispatch) | `pith dispatch F` |
+| "how does control get from A to B" | `pith path A B` |
+| "what breaks if I change F" / blast radius | `pith impact F` |
+| "show me F's body" (instead of Read) | `pith show F` |
+| "show me these N symbols at once" | `pith bundle "A B C"` |
 | "where is X defined" / "its signature" | `pith defs X` / `pith sig X` |
 | "fields of type T" | `pith members T` |
 | "every reference to X" | `pith refs X` |
 | free-text / non-symbol string | `pith grep P` |
-| trace control flow around a known symbol | a code-graph tool |
 | free-text across non-C files | ripgrep |
+
+With `show`, `bundle`, `dispatch`, `path`, and `impact`, pith now covers the source-
+extraction, blast-radius, and dynamic-dispatch questions that previously needed a
+code-graph tool — deterministically, on exact AST, no semantic index.
 
 Prefer **several narrow pith queries** over one broad file read: each is
 deterministic, capped, and cheap. The machine filters; you pay only for signal.
@@ -224,5 +288,9 @@ deterministic, capped, and cheap. The machine filters; you pay only for signal.
   `grep` ~17 ms as it skips parsing). No staleness, no daemon — a deliberate trade.
 - `grep` is a raw substring scan and matches string literals fine (reports of "0 on a
   literal" traced to cwd scope above, not literal handling — pinned by a regression test).
+- `path`/`impact` traverse the **direct-call** graph. A call through a function pointer
+  (`listener->notify()`) is not an edge — `dispatch` finds the wiring point instead, so
+  the two together cover the callback hop. `impact`'s test-coverage flag is a heuristic
+  (caller in a `test`-named file/function), not instrumented coverage.
 - `writes` tracks value mutation, not aliasing (e.g. `&x` passed to a function that
   mutates through the pointer is not reported as a write).

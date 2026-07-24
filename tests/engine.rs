@@ -28,6 +28,9 @@ void caller_fn(void) {
 }
 
 const char *MARKER = "ctx-literal-42";
+
+struct ops { void (*run)(void); };
+static struct ops OPS = { .run = caller_fn };   // callback wiring, not a call
 "#;
 
 fn find(cmd: Cmd) -> Vec<pith::model::Hit> {
@@ -111,6 +114,40 @@ fn members_lists_fields() {
     let hits = find(Cmd::Members("Widget".into()));
     assert_eq!(hits.len(), 1, "Widget has one field");
     assert!(hits[0].text.contains("int w"), "field text: {}", hits[0].text);
+}
+
+#[test]
+fn show_prints_line_numbered_body() {
+    let hits = search_file("t.c", SRC, &prepare(Cmd::Show("foo".into())), &Opts::default());
+    let def = hits.iter().find(|h| h.line == 6).unwrap();
+    assert!(def.kind.is_block());
+    assert!(def.text.contains("6\t"), "missing line number: {}", def.text);
+    assert!(def.text.contains("return x;"), "body not included");
+}
+
+#[test]
+fn dispatch_finds_callback_wiring_not_calls() {
+    // caller_fn is wired into OPS.run as a value — dispatch must find that, and must
+    // NOT report the call `foo(9)` (foo is called, not dispatched) nor the definition.
+    let hits = search_file("t.c", SRC, &prepare(Cmd::Dispatch("caller_fn".into())), &Opts::default());
+    assert_eq!(hits.len(), 1, "expected exactly the wiring site: {:?}", hits.iter().map(|h| h.line).collect::<Vec<_>>());
+    assert!(hits[0].text.contains(".run"), "wiring line: {}", hits[0].text);
+    assert_eq!(hits[0].extra.as_deref(), Some("wires .run"));
+}
+
+#[test]
+fn graph_path_and_impact() {
+    use pith::query::build_graph;
+    let g = build_graph(&[("t.c".to_string(), SRC.to_string())]);
+    // caller_fn calls foo → a direct path of length 2
+    let chain = g.path("caller_fn", "foo").expect("path caller_fn → foo");
+    assert_eq!(chain.first().unwrap().0, "caller_fn");
+    assert_eq!(chain.last().unwrap().0, "foo");
+    // reverse: foo is reached by caller_fn at depth 1
+    let (callers, _covered) = g.impact("foo");
+    assert!(callers.iter().any(|(n, d)| n == "caller_fn" && *d == 1), "impact: {:?}", callers);
+    // no path the other way (foo doesn't call caller_fn)
+    assert!(g.path("foo", "caller_fn").is_none());
 }
 
 #[test]

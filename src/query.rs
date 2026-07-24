@@ -8,6 +8,7 @@
 
 use crate::model::{Hit, Kind, Opts};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use tree_sitter::{Node, Parser, Query, QueryCursor};
 
 /// What the user asked pith to find.
@@ -20,6 +21,9 @@ pub enum Cmd {
     Calls(String),
     Writes(String),
     Members(String),
+    Show(String),
+    Bundle(Vec<String>),
+    Dispatch(String),
     Grep(String),
 }
 
@@ -64,8 +68,8 @@ const MEMBERS_Q: &str = r#"
 
 fn query_src(cmd: &Cmd) -> Option<&'static str> {
     Some(match cmd {
-        Cmd::Defs(_) | Cmd::Sig(_) => DEFS_Q,
-        Cmd::Refs(_) => REFS_Q,
+        Cmd::Defs(_) | Cmd::Sig(_) | Cmd::Show(_) | Cmd::Bundle(_) => DEFS_Q,
+        Cmd::Refs(_) | Cmd::Dispatch(_) => REFS_Q,
         Cmd::Callers(_) | Cmd::Calls(_) => CALLS_Q,
         Cmd::Writes(_) => WRITES_Q,
         Cmd::Members(_) => MEMBERS_Q,
@@ -116,6 +120,13 @@ pub fn search_file(path: &str, src: &str, prep: &Prepared, opts: &Opts) -> Vec<H
         Cmd::Calls(name) => calls(q, root, bytes, path, name, opts, false, &mut hits),
         Cmd::Writes(name) => writes(q, root, bytes, path, name, &mut hits),
         Cmd::Members(name) => members(q, root, bytes, path, name, &mut hits),
+        Cmd::Show(name) => show(q, root, bytes, path, name, &mut hits),
+        Cmd::Bundle(names) => {
+            for name in names {
+                show(q, root, bytes, path, name, &mut hits);
+            }
+        }
+        Cmd::Dispatch(name) => dispatch(q, root, bytes, path, name, &mut hits),
         Cmd::Grep(_) => unreachable!(),
     }
     hits
@@ -351,6 +362,264 @@ fn members(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut
             }
         }
     });
+}
+
+/// `show <F>` — the verbatim, line-numbered body of a symbol. Kills the follow-up
+/// Read after a `defs`: pith already knows the node bounds, so it just prints them.
+/// Prefers a real definition (with body) over a bare prototype.
+fn show(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
+        let decl = match cap(m, query, "decl") {
+            Some(n) => n,
+            None => return,
+        };
+        let (_, got) = match base_ident(decl, src) {
+            Some(v) => v,
+            None => return,
+        };
+        if got != name {
+            return;
+        }
+        let hit_cap = m
+            .captures
+            .iter()
+            .find(|c| query.capture_names()[c.index as usize] != "decl");
+        let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+        let is_proto = hit_cap
+            .map(|c| query.capture_names()[c.index as usize] == "proto")
+            .unwrap_or(false);
+        let block = line_numbered(outer, src);
+        let sp = outer.start_position();
+        hits.push(Hit {
+            path: path.into(),
+            line: sp.row + 1,
+            col: sp.column + 1,
+            kind: Kind::Show,
+            text: block,
+            extra: None,
+            rank: if is_proto { 1 } else { 0 },
+        });
+    });
+}
+
+/// Render a node's source as `\t`-indented, line-numbered text (like `Read`), capped
+/// so one giant function can't blow the budget — the cap is announced inline.
+fn line_numbered(node: Node, src: &[u8]) -> String {
+    const MAX: usize = 400;
+    let s = std::str::from_utf8(src).unwrap_or("");
+    let start = node.start_position().row;
+    let end = node.end_position().row;
+    let mut out = String::new();
+    let mut n = 0;
+    for row in start..=end {
+        if n >= MAX {
+            out.push_str(&format!("… +{} more lines (body truncated)\n", end - start + 1 - MAX));
+            break;
+        }
+        let line = s.lines().nth(row).unwrap_or("");
+        out.push_str(&format!("{}\t{}\n", row + 1, line));
+        n += 1;
+    }
+    out
+}
+
+/// `dispatch <F>` — every site where F is used AS A VALUE, not called: assigned to a
+/// struct field / listener (`.notify = F`), passed as `&F`, stored in an ops table.
+/// This is the indirect-dispatch wiring that both grep and a direct `callers` miss —
+/// in a callback-heavy Wayland codebase it's where the real edge lives.
+fn dispatch(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
+        let n = match cap(m, query, "id") {
+            Some(n) => n,
+            None => return,
+        };
+        if n.kind() != "identifier" || text(n, src) != name {
+            return;
+        }
+        // Reject F where it is the callee of a direct call: `F(...)`.
+        if let Some(p) = n.parent() {
+            if p.kind() == "call_expression"
+                && p.child_by_field_name("function").map(|f| f.id()) == Some(n.id())
+            {
+                return;
+            }
+            // Reject the definition/declaration name itself.
+            if matches!(p.kind(), "function_declarator" | "init_declarator") {
+                return;
+            }
+        }
+        let (line, col, t) = line_of(n, src);
+        // If it's a designated initializer (`.notify = F`), surface the field it wires.
+        let extra = n
+            .parent()
+            .filter(|p| p.kind() == "initializer_pair")
+            .and_then(|p| p.child_by_field_name("designator"))
+            .map(|d| format!("wires {}", text(d, src).trim()));
+        hits.push(Hit { extra, ..Hit::new(path, line, col, Kind::Dispatch, t) });
+    });
+}
+
+// ── call graph (transitive: `path` and `impact`) ────────────────────────────
+
+/// A whole-project direct-call graph, built in one pass. Edges are function→function
+/// (a call_expression to a bare identifier, attributed to its enclosing function).
+/// Indirect dispatch (`listener->notify()`) is NOT an edge here — use `dispatch` to
+/// find those wiring points; `path` traversal is over resolvable direct calls only.
+#[derive(Default)]
+pub struct Graph {
+    /// caller → (callee → representative call site)
+    edges: HashMap<String, HashMap<String, (String, usize)>>,
+    /// callee → callers (reverse, for `impact`)
+    redges: HashMap<String, HashSet<String>>,
+    /// function name → definition site
+    pub defs: HashMap<String, (String, usize)>,
+    /// functions that are tests or live in a test file (for coverage flagging)
+    tests: HashSet<String>,
+}
+
+fn is_test_context(label: &str, fname: &str) -> bool {
+    label.contains("/test") || label.contains("test/") || label.contains("_test.")
+        || fname.starts_with("test_") || fname.starts_with("Test")
+}
+
+/// Build the call graph from `(label, source)` pairs. Single pass, thread-local parser.
+pub fn build_graph(files: &[(String, String)]) -> Graph {
+    let lang = tree_sitter_c::language();
+    let defs_q = Query::new(&lang, DEFS_Q).expect("defs query");
+    let calls_q = Query::new(&lang, CALLS_Q).expect("calls query");
+    let mut g = Graph::default();
+
+    for (label, src) in files {
+        let bytes = src.as_bytes();
+        let tree = match PARSER.with(|p| p.borrow_mut().parse(src, None)) {
+            Some(t) => t,
+            None => continue,
+        };
+        let root = tree.root_node();
+
+        // definitions (functions only — the graph is over callable symbols)
+        run_q(&defs_q, root, bytes, |m, query| {
+            let is_fn = m
+                .captures
+                .iter()
+                .any(|c| query.capture_names()[c.index as usize] == "fn");
+            if !is_fn {
+                return;
+            }
+            if let Some(decl) = cap(m, query, "decl") {
+                if let Some((_, name)) = base_ident(decl, bytes) {
+                    let line = decl.start_position().row + 1;
+                    g.defs.entry(name.clone()).or_insert((label.clone(), line));
+                    if is_test_context(label, &name) {
+                        g.tests.insert(name);
+                    }
+                }
+            }
+        });
+
+        // direct-call edges: callee attributed to its enclosing function
+        run_q(&calls_q, root, bytes, |m, query| {
+            let fnode = match cap(m, query, "fn") {
+                Some(n) => n,
+                None => return,
+            };
+            let callee = match fnode.kind() {
+                "identifier" => text(fnode, bytes).to_string(),
+                _ => return, // indirect / member calls are not direct edges
+            };
+            let call = cap(m, query, "call").unwrap_or(fnode);
+            if let Some(caller) = enclosing_fn(call, bytes) {
+                let site = (label.clone(), call.start_position().row + 1);
+                g.edges
+                    .entry(caller.clone())
+                    .or_default()
+                    .entry(callee.clone())
+                    .or_insert(site);
+                g.redges.entry(callee).or_default().insert(caller);
+            }
+        });
+    }
+    g
+}
+
+impl Graph {
+    /// Shortest direct-call path from `a` to `b`, as the chain of function names plus
+    /// the call site entering each hop. None if `b` is unreachable from `a`.
+    pub fn path(&self, a: &str, b: &str) -> Option<Vec<(String, Option<(String, usize)>)>> {
+        if a == b {
+            return Some(vec![(a.to_string(), None)]);
+        }
+        let mut prev: HashMap<&str, &str> = HashMap::new();
+        let mut q = VecDeque::new();
+        q.push_back(a);
+        prev.insert(a, a);
+        while let Some(cur) = q.pop_front() {
+            if let Some(callees) = self.edges.get(cur) {
+                for next in callees.keys() {
+                    if !prev.contains_key(next.as_str()) {
+                        prev.insert(next, cur);
+                        if next == b {
+                            return Some(self.reconstruct(a, b, &prev));
+                        }
+                        q.push_back(next);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn reconstruct(&self, a: &str, b: &str, prev: &HashMap<&str, &str>) -> Vec<(String, Option<(String, usize)>)> {
+        let mut names = vec![b];
+        let mut cur = b;
+        while cur != a {
+            cur = prev[cur];
+            names.push(cur);
+        }
+        names.reverse();
+        let mut out = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let site = if i == 0 {
+                None
+            } else {
+                self.edges.get(names[i - 1]).and_then(|m| m.get(*name)).cloned()
+            };
+            out.push((name.to_string(), site));
+        }
+        out
+    }
+
+    /// Every function that transitively reaches `f` (reverse reachability), each with
+    /// its shortest hop-distance. Plus whether any of them — or `f` — is a test.
+    pub fn impact(&self, f: &str) -> (Vec<(String, usize)>, bool) {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut q = VecDeque::new();
+        seen.insert(f, 0);
+        q.push_back(f);
+        while let Some(cur) = q.pop_front() {
+            let d = seen[cur];
+            if let Some(callers) = self.redges.get(cur) {
+                for c in callers {
+                    if !seen.contains_key(c.as_str()) {
+                        seen.insert(c, d + 1);
+                        q.push_back(c);
+                    }
+                }
+            }
+        }
+        let covered = seen.keys().any(|k| self.tests.contains(*k));
+        let mut out: Vec<(String, usize)> = seen
+            .into_iter()
+            .filter(|(_, d)| *d > 0)
+            .map(|(k, d)| (k.to_string(), d))
+            .collect();
+        out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        (out, covered)
+    }
+
+    pub fn def_site(&self, name: &str) -> Option<&(String, usize)> {
+        self.defs.get(name)
+    }
 }
 
 /// Literal substring fallback with the same output contract. No regex in v1 — exact,

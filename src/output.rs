@@ -83,6 +83,12 @@ pub fn emit(mut hits: Vec<Hit>, opts: &Opts, src_files: usize) -> i32 {
     // text mode
     let mut last_file = "";
     for h in hits.iter().take(shown) {
+        if h.kind.is_block() {
+            // `show`: a line-numbered body. Print a header then the block verbatim.
+            let _ = writeln!(w, "\n{}:{}:", h.path, h.line);
+            let _ = write!(w, "{}", h.text);
+            continue;
+        }
         if opts.context == 0 {
             // one dense line per hit
             let extra = h.extra.as_ref().map(|e| format!("  [{}]", e)).unwrap_or_default();

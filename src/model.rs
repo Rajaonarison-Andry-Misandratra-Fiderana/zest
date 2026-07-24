@@ -26,6 +26,8 @@ impl Hit {
 pub enum Kind {
     Def,
     Sig,
+    Show,
+    Dispatch,
     Write,
     Call,
     Caller,
@@ -36,7 +38,8 @@ pub enum Kind {
 impl Kind {
     pub fn weight(self) -> u8 {
         match self {
-            Kind::Def | Kind::Sig => 0,
+            Kind::Def | Kind::Sig | Kind::Show => 0,
+            Kind::Dispatch => 1,
             Kind::Write => 1,
             Kind::Call | Kind::Caller => 2,
             Kind::Ref => 3,
@@ -47,12 +50,18 @@ impl Kind {
         match self {
             Kind::Def => "def",
             Kind::Sig => "sig",
+            Kind::Show => "show",
+            Kind::Dispatch => "dispatch",
             Kind::Write => "write",
             Kind::Call => "call",
             Kind::Caller => "caller",
             Kind::Ref => "ref",
             Kind::Grep => "grep",
         }
+    }
+    /// A multi-line block (its `text` is a line-numbered body, printed as-is).
+    pub fn is_block(self) -> bool {
+        matches!(self, Kind::Show)
     }
 }
 

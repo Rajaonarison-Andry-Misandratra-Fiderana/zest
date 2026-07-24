@@ -26,6 +26,11 @@ COMMANDS
     calls  <fn>          call sites (use --arg to filter by an argument)
     writes <name>        assignments / ++ / -- / inits that mutate a var or field
     members <struct>     fields of a struct/union, one line each
+    show   <name>        the verbatim, line-numbered body of a symbol (kills a Read)
+    bundle "A B C"       show several symbols in one pass (codegraph-style bundle)
+    dispatch <fn>        sites where fn is used as a VALUE (callback wiring, ops tables)
+    path   <from> <to>   shortest direct-call chain from one function to another
+    impact <fn>          every function that transitively reaches fn + test coverage
     grep   <pattern>     literal substring fallback, same output contract
 
 OPTIONS
@@ -99,6 +104,12 @@ fn main() {
         i += 1;
     }
 
+    // Graph commands (transitive) take their own path: build the call graph once,
+    // then traverse. Handled before the per-file hit commands.
+    if cmd_name == "path" || cmd_name == "impact" {
+        exit(run_graph(&cmd_name, &positional, &opts));
+    }
+
     let name = match positional.first() {
         Some(n) => n.clone(),
         None => {
@@ -115,7 +126,21 @@ fn main() {
         "calls" | "call" => Cmd::Calls(name),
         "writes" | "write" => Cmd::Writes(name),
         "members" | "fields" => Cmd::Members(name),
-        "grep" => Cmd::Grep(name),
+        "show" | "src" => Cmd::Show(name),
+        "dispatch" => Cmd::Dispatch(name),
+        // bundle: one quoted "A B C" or several args → show each in a single pass.
+        "bundle" => {
+            let mut names: Vec<String> =
+                positional.iter().flat_map(|s| s.split_whitespace().map(String::from)).collect();
+            if names.is_empty() {
+                names.push(name);
+            }
+            Cmd::Bundle(names)
+        }
+        "path" | "impact" => {
+            // graph commands are handled separately below
+            unreachable!()
+        }
         other => {
             eprintln!("pith: unknown command '{}'. See --help.", other);
             exit(2);
@@ -155,4 +180,65 @@ fn main() {
     }
 
     exit(output::emit(hits, &opts, n_files));
+}
+
+/// `path A B` (call chain A→B) and `impact F` (who transitively reaches F). Both build
+/// the whole-project direct-call graph once, then traverse it.
+fn run_graph(cmd: &str, positional: &[String], opts: &model::Opts) -> i32 {
+    let files = walk::collect(Path::new("."), opts);
+    let pairs: Vec<(String, String)> = files
+        .iter()
+        .filter_map(|p| {
+            let bytes = std::fs::read(p).ok()?;
+            let label = p.strip_prefix("./").unwrap_or(p).to_string_lossy().to_string();
+            Some((label, String::from_utf8_lossy(&bytes).into_owned()))
+        })
+        .collect();
+    let g = query::build_graph(&pairs);
+
+    if cmd == "path" {
+        if positional.len() < 2 {
+            eprintln!("pith: path needs two symbols:  pith path <from> <to>");
+            return 2;
+        }
+        let (a, b) = (&positional[0], &positional[1]);
+        match g.path(a, b) {
+            Some(chain) => {
+                for (i, (name, site)) in chain.iter().enumerate() {
+                    match site {
+                        None => println!("{}", name),
+                        Some((f, l)) => println!("  → {:<28} ({}:{})", name, f, l),
+                    }
+                    let _ = i;
+                }
+                0
+            }
+            None => {
+                eprintln!("pith: no direct-call path {} → {} (indirect dispatch not traversed; try `pith dispatch`)", a, b);
+                1
+            }
+        }
+    } else {
+        // impact
+        let f = &positional[0];
+        let (callers, covered) = g.impact(f);
+        if callers.is_empty() {
+            eprintln!("pith: no callers reach {} (uncalled, or only via indirect dispatch)", f);
+            return 1;
+        }
+        let maxd = callers.iter().map(|(_, d)| *d).max().unwrap_or(0);
+        let cov = if covered { "covered by a test" } else { "NO covering test found" };
+        println!("impact of {} — {} functions reach it (max depth {}); {}", f, callers.len(), maxd, cov);
+        for (name, d) in callers.iter().take(opts.budget) {
+            let site = g
+                .def_site(name)
+                .map(|(p, l)| format!("{}:{}", p, l))
+                .unwrap_or_default();
+            println!("  {}  {:<28} {}", d, name, site);
+        }
+        if callers.len() > opts.budget {
+            println!("… +{} more (raise --budget)", callers.len() - opts.budget);
+        }
+        0
+    }
 }

@@ -45,6 +45,11 @@ contract, exit codes, recipes, and an agent decision table. Kept in sync with th
 | `pith calls <fn>`     | call sites; `--arg <substr>` filters by an argument |
 | `pith writes <name>`  | assignments / `++` / `--` / inits that mutate a var or field |
 | `pith members <struct>` | fields of a struct/union, one line each |
+| `pith show <name>`    | verbatim line-numbered body of a symbol (kills a follow-up Read) |
+| `pith bundle "A B C"` | show several symbols in one pass |
+| `pith dispatch <fn>`  | where fn is wired as a callback / value (indirect dispatch) |
+| `pith path <a> <b>`   | shortest direct-call chain from a to b |
+| `pith impact <fn>`    | every function that transitively reaches fn + test coverage |
 | `pith grep <pattern>` | literal substring fallback, same output contract |
 
 ## Options
