@@ -9,6 +9,7 @@
 
 use crate::lang::Lang;
 use crate::model::{Hit, Kind, Opts};
+use rayon::prelude::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use tree_sitter::{Node, Parser, Query, QueryCursor, Tree};
@@ -95,6 +96,14 @@ pub fn search_file(path: &str, src: &str, lang: Lang, prep: &Prepared, opts: &Op
         return hits;
     }
 
+    // Substring pre-gate: an AST match for a named symbol requires that symbol to
+    // appear LITERALLY in the source (identifiers aren't split). If the file doesn't
+    // even contain the name's leaf token, no match is possible — skip the parse. This
+    // is the dominant speedup on a symbol query (parse 2 files, not 300).
+    if !cmd_gate(&prep.cmd, src) {
+        return hits;
+    }
+
     let tree = match parse_with(lang, src) {
         Some(t) => t,
         None => return hits,
@@ -130,6 +139,31 @@ pub fn search_file(path: &str, src: &str, lang: Lang, prep: &Prepared, opts: &Op
 
 fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {
     n.utf8_text(src).unwrap_or("")
+}
+
+/// The trailing identifier token of a (possibly dotted/arrow) name: `g.field` → `field`,
+/// `$this->last` → `last`, `foo` → `foo`. Any AST match for the name must contain this
+/// token literally, so it's a safe superset gate.
+fn leaf_token(name: &str) -> &str {
+    match name.rfind(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        Some(i) => &name[i + 1..],
+        None => name,
+    }
+}
+
+/// Would this command possibly match `src`? A named-symbol command can only match if the
+/// symbol's leaf token appears in the source text. Returns true (parse) when unsure.
+fn cmd_gate(cmd: &Cmd, src: &str) -> bool {
+    let hit = |n: &str| {
+        let leaf = leaf_token(n);
+        leaf.is_empty() || src.contains(leaf)
+    };
+    match cmd {
+        Cmd::Bundle(names) => names.iter().any(|n| hit(n)),
+        Cmd::Defs(n) | Cmd::Sig(n) | Cmd::Refs(n) | Cmd::Callers(n) | Cmd::Calls(n)
+        | Cmd::Writes(n) | Cmd::Members(n) | Cmd::Show(n) | Cmd::Dispatch(n) => hit(n),
+        Cmd::Grep(_) => true,
+    }
 }
 
 fn strip_ws(s: &str) -> String {
@@ -482,8 +516,14 @@ pub fn locate_symbol(files: &[(String, String, Lang)], name: &str) -> Vec<DefLoc
             defs_qs.insert(lang, q);
         }
     }
+    let leaf = leaf_token(name);
     let mut out = Vec::new();
     for (label, src, lang) in files {
+        // Same substring pre-gate as search: a definition of `name` must contain its
+        // leaf token literally — skip the parse otherwise.
+        if !leaf.is_empty() && !src.contains(leaf) {
+            continue;
+        }
         let bytes = src.as_bytes();
         let dq = match defs_qs.get(lang) {
             Some(q) => q,
@@ -548,11 +588,17 @@ fn is_test_context(label: &str, fname: &str) -> bool {
         || fname.starts_with("test_") || fname.starts_with("Test")
 }
 
-/// Build the call graph from `(label, source, lang)` tuples. One pass, parsers reused.
+/// Build the call graph from `(label, source, lang)` tuples. Files are parsed in
+/// parallel (the expensive part); the cheap merge is sequential IN FILE ORDER, so the
+/// result is deterministic (first-definition / first-call-site wins, same as before).
 pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
+    // Compile defs+calls only for the languages actually present.
+    let mut present: Vec<Lang> = files.iter().map(|(_, _, l)| *l).collect();
+    present.sort_by_key(|l| *l as u8);
+    present.dedup();
     let mut defs_qs: HashMap<Lang, Query> = HashMap::new();
     let mut calls_qs: HashMap<Lang, Query> = HashMap::new();
-    for &lang in &Lang::ALL {
+    for &lang in &present {
         if let Ok(q) = Query::new(&lang.ts_language(), lang.defs_q()) {
             defs_qs.insert(lang, q);
         }
@@ -560,53 +606,84 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
             calls_qs.insert(lang, q);
         }
     }
-    let mut g = Graph::default();
 
-    for (label, src, lang) in files {
-        let bytes = src.as_bytes();
-        let tree = match parse_with(*lang, src) {
-            Some(t) => t,
-            None => continue,
-        };
-        let root = tree.root_node();
-
-        if let Some(dq) = defs_qs.get(lang) {
-            run_q(dq, root, bytes, |m, query| {
-                let is_fn = m.captures.iter().any(|c| query.capture_names()[c.index as usize] == "fn");
-                if !is_fn {
-                    return;
-                }
-                if let Some(decl) = cap(m, query, "decl") {
-                    if let Some((_, name)) = base_ident(decl, bytes, *lang) {
-                        let line = decl.start_position().row + 1;
-                        g.defs.entry(name.clone()).or_insert((label.clone(), line));
-                        if is_test_context(label, &name) {
-                            g.tests.insert(name);
+    // Per file → (defs, edges). Parsed concurrently, each worker owns its parser.
+    type DefE = (String, usize, bool); // name, line, is_test  (path is the file's)
+    type EdgeE = (String, String, usize); // caller, callee, line
+    let partials: Vec<(String, Vec<DefE>, Vec<EdgeE>)> = files
+        .par_iter()
+        .map(|(label, src, lang)| {
+            let bytes = src.as_bytes();
+            let mut defs = Vec::new();
+            let mut edges = Vec::new();
+            let tree = match parse_with(*lang, src) {
+                Some(t) => t,
+                None => return (label.clone(), defs, edges),
+            };
+            let root = tree.root_node();
+            // Function definition spans in this file: (start_byte, end_byte, name).
+            // Used to attribute each call to its enclosing function by byte-range
+            // containment — O(calls × funcs) instead of walking every call's parent
+            // chain to the root (which is O(calls × file-height) = quadratic, and made
+            // a single big file dominate the whole graph build).
+            let mut funcs: Vec<(usize, usize, String)> = Vec::new();
+            if let Some(dq) = defs_qs.get(lang) {
+                run_q(dq, root, bytes, |m, query| {
+                    let fn_node = m.captures.iter().find(|c| query.capture_names()[c.index as usize] == "fn").map(|c| c.node);
+                    let fn_node = match fn_node {
+                        Some(n) => n,
+                        None => return,
+                    };
+                    if let Some(decl) = cap(m, query, "decl") {
+                        if let Some((_, name)) = base_ident(decl, bytes, *lang) {
+                            let line = decl.start_position().row + 1;
+                            defs.push((name.clone(), line, is_test_context(label, &name)));
+                            funcs.push((fn_node.start_byte(), fn_node.end_byte(), name));
                         }
                     }
-                }
-            });
+                });
+            }
+            if let Some(cq) = calls_qs.get(lang) {
+                run_q(cq, root, bytes, |m, query| {
+                    let fnode = match cap(m, query, "fn") {
+                        Some(n) => n,
+                        None => return,
+                    };
+                    let callee = if lang.is_leaf(fnode.kind()) {
+                        text(fnode, bytes).to_string()
+                    } else if let Some(f) = lang.member_field(fnode) {
+                        text(f, bytes).to_string()
+                    } else {
+                        return;
+                    };
+                    let call = cap(m, query, "call").unwrap_or(fnode);
+                    let co = call.start_byte();
+                    // innermost enclosing function = the containing one with the largest start.
+                    if let Some((_, _, caller)) = funcs
+                        .iter()
+                        .filter(|(s, e, _)| *s <= co && co < *e)
+                        .max_by_key(|(s, _, _)| *s)
+                    {
+                        edges.push((caller.clone(), callee, call.start_position().row + 1));
+                    }
+                });
+            }
+            (label.clone(), defs, edges)
+        })
+        .collect();
+
+    // Deterministic sequential merge (files order preserved by collect()).
+    let mut g = Graph::default();
+    for (label, defs, edges) in partials {
+        for (name, line, is_test) in defs {
+            g.defs.entry(name.clone()).or_insert((label.clone(), line));
+            if is_test {
+                g.tests.insert(name);
+            }
         }
-        if let Some(cq) = calls_qs.get(lang) {
-            run_q(cq, root, bytes, |m, query| {
-                let fnode = match cap(m, query, "fn") {
-                    Some(n) => n,
-                    None => return,
-                };
-                let callee = if lang.is_leaf(fnode.kind()) {
-                    text(fnode, bytes).to_string()
-                } else if let Some(f) = lang.member_field(fnode) {
-                    text(f, bytes).to_string()
-                } else {
-                    return;
-                };
-                let call = cap(m, query, "call").unwrap_or(fnode);
-                if let Some(caller) = enclosing_fn(call, bytes, *lang) {
-                    let site = (label.clone(), call.start_position().row + 1);
-                    g.edges.entry(caller.clone()).or_default().entry(callee.clone()).or_insert(site);
-                    g.redges.entry(callee).or_default().insert(caller);
-                }
-            });
+        for (caller, callee, line) in edges {
+            g.edges.entry(caller.clone()).or_default().entry(callee.clone()).or_insert((label.clone(), line));
+            g.redges.entry(callee).or_default().insert(caller);
         }
     }
     g

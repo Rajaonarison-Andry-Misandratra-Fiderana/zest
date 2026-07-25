@@ -75,6 +75,12 @@ EXAMPLES
 "#;
 
 fn main() {
+    // Restore default SIGPIPE so `pith … | head` (or any early-closing pipe) exits
+    // quietly like a normal Unix tool instead of panicking on a broken-pipe write.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         print!("{}", HELP);
@@ -230,6 +236,10 @@ fn main() {
                     return Vec::new();
                 }
             };
+            // Skip generated/vendored monsters (see walk::MAX_FILE_BYTES).
+            if bytes.len() > walk::MAX_FILE_BYTES {
+                return Vec::new();
+            }
             let src = String::from_utf8_lossy(&bytes);
             let label = p.strip_prefix("./").unwrap_or(p).to_string_lossy().to_string();
             query::search_file(&label, &src, lang, &prep, &opts)
@@ -247,16 +257,8 @@ fn main() {
 /// `path A B` (call chain A→B) and `impact F` (who transitively reaches F). Both build
 /// the whole-project direct-call graph once, then traverse it.
 fn run_graph(cmd: &str, positional: &[String], opts: &model::Opts) -> i32 {
-    let files = walk::collect(Path::new("."), opts);
-    let pairs: Vec<(String, String, Lang)> = files
-        .iter()
-        .filter_map(|p| {
-            let lang = Lang::from_path(p)?;
-            let bytes = std::fs::read(p).ok()?;
-            let label = p.strip_prefix("./").unwrap_or(p).to_string_lossy().to_string();
-            Some((label, String::from_utf8_lossy(&bytes).into_owned(), lang))
-        })
-        .collect();
+    // collect_pairs applies the size cap (skips generated/vendored monsters).
+    let pairs = walk::collect_pairs(Path::new("."), opts);
     let g = query::build_graph(&pairs);
 
     if cmd == "path" {

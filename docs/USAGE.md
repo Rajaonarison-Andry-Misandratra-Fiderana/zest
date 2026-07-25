@@ -372,8 +372,12 @@ history of ws_collapse (src/lemon.c:1657):
   repo root, not a subdir, or a sibling directory (e.g. `lemonctl/` while you're in
   `src/`) is out of scope and yields a silent-looking `0`. The no-match message names
   the root it searched (`… under /abs/path`) so a wrong-cwd `0` is diagnosable.
-- Indexless: re-parses on each run (~0.39 s on a 251-file tree, fully parallel;
-  `grep` ~17 ms as it skips parsing). No staleness, no daemon — a deliberate trade.
+- Indexless: re-parses on each run, but fast — a **substring pre-gate** skips parsing
+  any file that doesn't contain the queried name (a symbol query parses 2 files, not
+  250), and files over 512 KB (generated/vendored: `vmlinux.h`, `vulkan_core.h`) are
+  skipped with a stderr note. Typical: symbol query ~0.1 s, whole-repo graph
+  (`path`/`impact`) ~0.4 s, `grep` ~20 ms. No staleness, no daemon — a deliberate trade.
+- Piping to `head`/`grep` exits cleanly (SIGPIPE handled), never a broken-pipe error.
 - `grep` is a raw substring scan and matches string literals fine (reports of "0 on a
   literal" traced to cwd scope above, not literal handling — pinned by a regression test).
 - `path`/`impact` traverse the **direct-call** graph. A call through a function pointer

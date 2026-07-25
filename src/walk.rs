@@ -42,18 +42,34 @@ pub fn collect(root: &std::path::Path, opts: &Opts) -> Vec<PathBuf> {
     out
 }
 
-/// Collect every source file as `(label, source, lang)`, lossy-decoded. The input the
-/// graph + verbs (verify/apply/history) operate on.
+/// Files above this size are skipped: hand-written source is rarely this big, but
+/// generated/vendored headers (vmlinux.h, BPF skeletons, vulkan_core.h) are — and a
+/// multi-MB file blows tree-sitter parse time while never being a meaningful query
+/// target. A single 3 MB file dominates even a parallel walk, so the cap is what keeps
+/// the graph fast.
+pub const MAX_FILE_BYTES: usize = 512 * 1024;
+
+/// Collect every source file as `(label, source, lang)`, lossy-decoded, size-capped.
+/// The input the graph + verbs (verify/apply/history) operate on.
 pub fn collect_pairs(root: &std::path::Path, opts: &Opts) -> Vec<(String, String, Lang)> {
-    collect(root, opts)
+    let mut skipped = 0usize;
+    let out: Vec<_> = collect(root, opts)
         .iter()
         .filter_map(|p| {
             let lang = Lang::from_path(p)?;
             let bytes = std::fs::read(p).ok()?;
+            if bytes.len() > MAX_FILE_BYTES {
+                skipped += 1;
+                return None;
+            }
             let label = p.strip_prefix("./").unwrap_or(p).to_string_lossy().to_string();
             Some((label, String::from_utf8_lossy(&bytes).into_owned(), lang))
         })
-        .collect()
+        .collect();
+    if skipped > 0 {
+        eprintln!("pith: {} large file(s) skipped (>{} KB, likely generated/vendored)", skipped, MAX_FILE_BYTES / 1024);
+    }
+    out
 }
 
 /// Absolute paths of files changed since `gitref` (staged, unstaged, and committed
