@@ -2,18 +2,17 @@
 //! restricts to C/C++ translation units and headers, and optionally scopes the set
 //! to files changed since a git ref.
 
+use crate::lang::Lang;
 use crate::model::Opts;
 use ignore::WalkBuilder;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
 
-const EXTS: &[&str] = &["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx"];
-
-fn is_c_source(p: &std::path::Path) -> bool {
+fn is_supported(p: &std::path::Path) -> bool {
     p.extension()
         .and_then(|e| e.to_str())
-        .map(|e| EXTS.contains(&e))
+        .map(|e| Lang::EXTS.contains(&e))
         .unwrap_or(false)
 }
 
@@ -24,7 +23,7 @@ pub fn collect(root: &std::path::Path, opts: &Opts) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for dent in WalkBuilder::new(root).hidden(false).build().flatten() {
         let p = dent.path();
-        if !p.is_file() || !is_c_source(p) {
+        if !p.is_file() || !is_supported(p) {
             continue;
         }
         if let Some(glob) = &opts.path_glob {

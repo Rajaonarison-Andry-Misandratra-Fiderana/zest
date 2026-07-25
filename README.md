@@ -1,6 +1,9 @@
 # pith
 
-**AST-aware code search built for AI agents.** C-first, indexless, token-cheap.
+**AST-aware code search built for AI agents.** Multi-language, indexless, token-cheap.
+
+Supports **C/C++, JavaScript, TypeScript (+ TSX), and PHP** — the language is picked
+per file, so a mixed repo just works.
 
 `pith` answers narrow, structural questions about a C/C++ codebase and returns the
 **minimum verifiable answer** — one verbatim `path:line` per hit, hard-capped — so an
@@ -85,9 +88,17 @@ pith calls set_enabled --arg true              # every enable, ignore the disabl
 pith refs isoverview --since HEAD~5 --json     # scoped, machine-readable
 ```
 
-## Scope
+## Languages
 
-v1 is C/C++ (`.c .h .cc .cpp .cxx .hpp .hh .hxx`) via tree-sitter-c, indexless
-(re-parses on each run — ~0.5 s on a 250-file project, fully parallel). The output
-contract and command set are language-agnostic; more grammars can be added behind
-the same interface.
+| Language | Extensions | Notes |
+|---|---|---|
+| C / C++    | `.c .h .cc .cpp .cxx .hpp .hh .hxx` | full |
+| JavaScript | `.js .jsx .mjs .cjs` | arrow-fn defs, class members, event-handler `dispatch` |
+| TypeScript | `.ts .tsx .mts .cts` | interfaces, types, enums |
+| PHP        | `.php .phtml` | `$this->x` writes, `$cb = fn` dispatch |
+
+Language detected per file, so a mixed repo works. `defs/refs/show/sig/callers/calls/
+writes/members/dispatch` are solid everywhere; `path`/`impact` traverse the
+**direct-call** graph — precise in C/PHP, best-effort in dynamic JS/TS (labelled).
+Indexless: re-parses each run (~0.6 s on a 250-file project, fully parallel). Adding a
+language = one query pack behind the same `Lang` interface, no engine change.

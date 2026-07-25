@@ -1,15 +1,17 @@
-//! The AST search engine. One tree-sitter-c parse per file; structural matching for
-//! every command. No text predicates — captures are compared in Rust, which keeps
-//! the queries trivial and the matching exact (no regex false positives).
+//! The AST search engine — language-parametric. Every matcher takes a `Lang` and
+//! consults it for the node-kind decisions that differ between grammars; the queries
+//! themselves come from the language pack. Captures are compared in Rust (no text
+//! predicates), so matching is exact.
 //!
-//! Performance: the query for a command is compiled ONCE (`prepare`) and shared
-//! across worker threads, and each thread reuses a single `Parser` (thread-local)
-//! instead of recreating one per file. `grep` skips parsing entirely.
+//! Performance: each command's query is compiled ONCE per language up front
+//! (`prepare`), and every worker thread reuses a parser per language (thread-local).
+//! `grep` skips parsing entirely.
 
+use crate::lang::Lang;
 use crate::model::{Hit, Kind, Opts};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use tree_sitter::{Node, Parser, Query, QueryCursor};
+use tree_sitter::{Node, Parser, Query, QueryCursor, Tree};
 
 /// What the user asked pith to find.
 #[derive(Clone)]
@@ -27,106 +29,98 @@ pub enum Cmd {
     Grep(String),
 }
 
-thread_local! {
-    /// One parser per worker thread, language set once. Reused across every file the
-    /// thread handles — avoids a Parser::new + set_language on each of hundreds of files.
-    static PARSER: RefCell<Parser> = RefCell::new({
-        let mut p = Parser::new();
-        p.set_language(&tree_sitter_c::language())
-            .expect("load tree-sitter-c grammar");
-        p
-    });
+impl Cmd {
+    /// The query source for this command in a given language (None = no AST needed).
+    fn query_src(&self, lang: Lang) -> Option<&'static str> {
+        Some(match self {
+            Cmd::Defs(_) | Cmd::Sig(_) | Cmd::Show(_) | Cmd::Bundle(_) => lang.defs_q(),
+            Cmd::Refs(_) | Cmd::Dispatch(_) => lang.refs_q(),
+            Cmd::Callers(_) | Cmd::Calls(_) => lang.calls_q(),
+            Cmd::Writes(_) => lang.writes_q(),
+            Cmd::Members(_) => lang.members_q(),
+            Cmd::Grep(_) => return None,
+        })
+    }
 }
 
-// ── query sources (compiled once via `prepare`) ─────────────────────────────
+thread_local! {
+    /// One parser per (thread, language). Reused across every file the thread handles.
+    static PARSERS: RefCell<HashMap<Lang, Parser>> = RefCell::new(HashMap::new());
+}
 
-const DEFS_Q: &str = r#"
-    (function_definition declarator: (_) @decl) @fn
-    (declaration declarator: (function_declarator declarator: (_) @decl)) @proto
-    (struct_specifier name: (type_identifier) @decl) @agg
-    (union_specifier name: (type_identifier) @decl) @agg
-    (enum_specifier name: (type_identifier) @decl) @agg
-    (type_definition declarator: (_) @decl) @td
-    (preproc_def name: (identifier) @decl) @macro
-    (preproc_function_def name: (identifier) @decl) @macro
-"#;
-const REFS_Q: &str = r#"
-    (identifier) @id
-    (field_identifier) @id
-    (type_identifier) @id
-"#;
-const CALLS_Q: &str = r#"(call_expression function: (_) @fn arguments: (argument_list) @args) @call"#;
-const WRITES_Q: &str = r#"
-    (assignment_expression left: (_) @lhs) @w
-    (init_declarator declarator: (_) @lhs) @w
-    (update_expression argument: (_) @lhs) @w
-"#;
-const MEMBERS_Q: &str = r#"
-    (struct_specifier name: (type_identifier) @n body: (field_declaration_list) @body)
-    (union_specifier  name: (type_identifier) @n body: (field_declaration_list) @body)
-"#;
-
-fn query_src(cmd: &Cmd) -> Option<&'static str> {
-    Some(match cmd {
-        Cmd::Defs(_) | Cmd::Sig(_) | Cmd::Show(_) | Cmd::Bundle(_) => DEFS_Q,
-        Cmd::Refs(_) | Cmd::Dispatch(_) => REFS_Q,
-        Cmd::Callers(_) | Cmd::Calls(_) => CALLS_Q,
-        Cmd::Writes(_) => WRITES_Q,
-        Cmd::Members(_) => MEMBERS_Q,
-        Cmd::Grep(_) => return None,
+fn parse_with(lang: Lang, src: &str) -> Option<Tree> {
+    PARSERS.with(|m| {
+        let mut m = m.borrow_mut();
+        let p = m.entry(lang).or_insert_with(|| {
+            let mut p = Parser::new();
+            p.set_language(&lang.ts_language()).expect("load grammar");
+            p
+        });
+        p.parse(src, None)
     })
 }
 
-/// A command with its query compiled once. Sync — safe to share by reference across
-/// the rayon worker pool.
+/// A command with its query compiled once per language. Shared by reference across
+/// the worker pool.
 pub struct Prepared {
     pub cmd: Cmd,
-    query: Option<Query>,
+    queries: HashMap<Lang, Query>,
 }
 
-/// Compile the command's query a single time up front.
+/// Compile the command's query for every language up front.
 pub fn prepare(cmd: Cmd) -> Prepared {
-    let lang = tree_sitter_c::language();
-    let query = query_src(&cmd).and_then(|s| Query::new(&lang, s).ok());
-    Prepared { cmd, query }
+    prepare_for(cmd, &Lang::ALL)
 }
 
-/// Search one already-read file with a prepared command. `path` labels the hits.
-pub fn search_file(path: &str, src: &str, prep: &Prepared, opts: &Opts) -> Vec<Hit> {
+/// Compile only for the languages actually present — avoids paying the (non-trivial)
+/// TypeScript/PHP grammar query-compile cost on a single-language repo.
+pub fn prepare_for(cmd: Cmd, langs: &[Lang]) -> Prepared {
+    let mut queries = HashMap::new();
+    for &lang in langs {
+        if let Some(src) = cmd.query_src(lang) {
+            if let Ok(q) = Query::new(&lang.ts_language(), src) {
+                queries.insert(lang, q);
+            }
+        }
+    }
+    Prepared { cmd, queries }
+}
+
+/// Search one already-read file (its `lang` decided from the path).
+pub fn search_file(path: &str, src: &str, lang: Lang, prep: &Prepared, opts: &Opts) -> Vec<Hit> {
     let mut hits = Vec::new();
 
-    // grep needs no AST — read lines directly, skip the parse cost entirely.
     if let Cmd::Grep(pat) = &prep.cmd {
         grep(src.as_bytes(), path, pat, &mut hits);
         return hits;
     }
 
-    let tree = match PARSER.with(|p| p.borrow_mut().parse(src, None)) {
+    let tree = match parse_with(lang, src) {
         Some(t) => t,
         None => return hits,
     };
     let root = tree.root_node();
     let bytes = src.as_bytes();
-    let q = match &prep.query {
+    let q = match prep.queries.get(&lang) {
         Some(q) => q,
         None => return hits,
     };
 
     match &prep.cmd {
-        Cmd::Defs(name) => defs(q, root, bytes, path, name, &mut hits, false),
-        Cmd::Sig(name) => defs(q, root, bytes, path, name, &mut hits, true),
-        Cmd::Refs(name) => refs(q, root, bytes, path, name, &mut hits),
-        Cmd::Callers(name) => calls(q, root, bytes, path, name, opts, true, &mut hits),
-        Cmd::Calls(name) => calls(q, root, bytes, path, name, opts, false, &mut hits),
-        Cmd::Writes(name) => writes(q, root, bytes, path, name, &mut hits),
-        Cmd::Members(name) => members(q, root, bytes, path, name, &mut hits),
-        Cmd::Show(name) => show(q, root, bytes, path, name, &mut hits),
+        Cmd::Defs(name) => defs(q, lang, root, bytes, path, name, &mut hits, false),
+        Cmd::Sig(name) => defs(q, lang, root, bytes, path, name, &mut hits, true),
+        Cmd::Refs(name) => refs(q, lang, root, bytes, path, name, &mut hits),
+        Cmd::Callers(name) => calls(q, lang, root, bytes, path, name, opts, true, &mut hits),
+        Cmd::Calls(name) => calls(q, lang, root, bytes, path, name, opts, false, &mut hits),
+        Cmd::Writes(name) => writes(q, lang, root, bytes, path, name, &mut hits),
+        Cmd::Members(name) => members(q, lang, root, bytes, path, name, &mut hits),
+        Cmd::Show(name) => show(q, lang, root, bytes, path, name, &mut hits),
         Cmd::Bundle(names) => {
             for name in names {
-                show(q, root, bytes, path, name, &mut hits);
+                show(q, lang, root, bytes, path, name, &mut hits);
             }
         }
-        Cmd::Dispatch(name) => dispatch(q, root, bytes, path, name, &mut hits),
+        Cmd::Dispatch(name) => dispatch(q, lang, root, bytes, path, name, &mut hits),
         Cmd::Grep(_) => unreachable!(),
     }
     hits
@@ -138,23 +132,18 @@ fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {
     n.utf8_text(src).unwrap_or("")
 }
 
-/// Collapse all whitespace, so `a->b . c` and `a->b.c` compare equal.
 fn strip_ws(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 fn line_of(n: Node, src: &[u8]) -> (usize, usize, String) {
     let sp = n.start_position();
-    let line = src_line(src, sp.row);
-    (sp.row + 1, sp.column + 1, line)
+    (sp.row + 1, sp.column + 1, src_line(src, sp.row))
 }
 
-/// The verbatim source line at 0-based `row`, trimmed of trailing whitespace and
-/// capped so a minified line can't blow the budget. Never fabricated.
 fn src_line(src: &[u8], row: usize) -> String {
     let s = std::str::from_utf8(src).unwrap_or("");
-    let raw = s.lines().nth(row).unwrap_or("");
-    let t = raw.trim();
+    let t = s.lines().nth(row).unwrap_or("").trim();
     if t.len() > 240 {
         format!("{}…", &t[..t.char_indices().nth(240).map(|(i, _)| i).unwrap_or(t.len())])
     } else {
@@ -174,41 +163,51 @@ fn cap<'a>(m: &tree_sitter::QueryMatch<'a, 'a>, q: &Query, name: &str) -> Option
     m.captures.iter().find(|c| c.index == idx).map(|c| c.node)
 }
 
-/// The identifier reached by unwrapping pointer/array/paren declarators — i.e. the
-/// symbol actually being named or written. `a[i]` → `a`, `*p` → `p`, `(x)` → `x`.
-fn base_ident<'a>(mut n: Node<'a>, src: &'a [u8]) -> Option<(Node<'a>, String)> {
+/// The leaf identifier a node names or writes, descending through declarators/wrappers
+/// and resolving member access to its field. Language decides what is a leaf, a member
+/// access, and a wrapper.
+fn base_ident<'a>(mut n: Node<'a>, src: &'a [u8], lang: Lang) -> Option<(Node<'a>, String)> {
     loop {
-        match n.kind() {
-            "identifier" | "field_identifier" | "type_identifier" => {
-                return Some((n, text(n, src).to_string()));
-            }
-            "field_expression" => {
-                // written symbol is the field being assigned: a->b.c  ⇒  c
-                let f = n.child_by_field_name("field")?;
-                return Some((f, text(f, src).to_string()));
-            }
-            "function_declarator" | "pointer_declarator" | "array_declarator"
-            | "parenthesized_declarator" | "pointer_expression" | "subscript_expression"
-            | "parenthesized_expression" | "init_declarator" => {
-                n = n
-                    .child_by_field_name("declarator")
-                    .or_else(|| n.child_by_field_name("argument"))
-                    .or_else(|| n.child_by_field_name("value"))
-                    .or_else(|| n.named_child(0))?;
-            }
-            _ => return None,
+        let k = n.kind();
+        if lang.is_leaf(k) {
+            return Some((n, text(n, src).to_string()));
+        }
+        if let Some(f) = lang.member_field(n) {
+            return Some((f, text(f, src).to_string()));
+        }
+        if lang.is_wrapper(k) {
+            n = n
+                .child_by_field_name("declarator")
+                .or_else(|| n.child_by_field_name("name"))
+                .or_else(|| n.child_by_field_name("argument"))
+                .or_else(|| n.child_by_field_name("value"))
+                .or_else(|| n.named_child(0))?;
+        } else {
+            return None;
         }
     }
 }
 
-/// Name of the function_definition enclosing `n`, if any (for `callers`).
-fn enclosing_fn(n: Node, src: &[u8]) -> Option<String> {
+/// Name of the nearest enclosing named function/method of `n` (for `callers`). Handles
+/// anonymous functions assigned to a variable (`const F = () => {}`).
+fn enclosing_fn(n: Node, src: &[u8], lang: Lang) -> Option<String> {
     let mut cur = n.parent();
     while let Some(p) = cur {
-        if p.kind() == "function_definition" {
-            let d = p.child_by_field_name("declarator")?;
-            let (_, name) = base_ident(d, src)?;
-            return Some(name);
+        if lang.is_def_kind(p.kind()) {
+            if let Some(nm) = p.child_by_field_name("name").or_else(|| p.child_by_field_name("declarator")) {
+                if let Some((_, s)) = base_ident(nm, src, lang) {
+                    return Some(s);
+                }
+            }
+            if matches!(p.kind(), "arrow_function" | "function_expression") {
+                if let Some(vd) = p.parent().filter(|q| q.kind() == "variable_declarator") {
+                    if let Some(nm) = vd.child_by_field_name("name") {
+                        if let Some((_, s)) = base_ident(nm, src, lang) {
+                            return Some(s);
+                        }
+                    }
+                }
+            }
         }
         cur = p.parent();
     }
@@ -217,14 +216,14 @@ fn enclosing_fn(n: Node, src: &[u8]) -> Option<String> {
 
 // ── commands ───────────────────────────────────────────────────────────────
 
-fn defs(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>, sig: bool) {
+fn defs(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>, sig: bool) {
     let kind = if sig { Kind::Sig } else { Kind::Def };
     run_q(q, root, src, |m, query| {
         let decl = match cap(m, query, "decl") {
             Some(n) => n,
             None => return,
         };
-        let (_, got) = match base_ident(decl, src) {
+        let (_, got) = match base_ident(decl, src, lang) {
             Some(v) => v,
             None => return,
         };
@@ -235,23 +234,20 @@ fn defs(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Ve
             .captures
             .iter()
             .find(|c| query.capture_names()[c.index as usize] != "decl");
-        let hit_node = hit_cap.map(|c| c.node).unwrap_or(decl);
-        // A forward declaration / prototype ranks after the real definition.
+        let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
         let is_proto = hit_cap
             .map(|c| query.capture_names()[c.index as usize] == "proto")
             .unwrap_or(false);
         let rank = if is_proto { 1 } else { 0 };
         if sig {
-            emit_sig(path, hit_node, src, rank, hits);
+            emit_sig(path, outer, src, rank, hits);
         } else {
-            let (line, col, t) = line_of(hit_node, src);
+            let (line, col, t) = line_of(outer, src);
             hits.push(Hit { path: path.into(), line, col, kind, text: t, extra: None, rank });
         }
     });
 }
 
-/// Emit a signature: leading doc-comment (if adjacent) + the declaration up to the
-/// body's opening brace. Never the body — that's the whole point of `sig`.
 fn emit_sig(path: &str, node: Node, src: &[u8], rank: u8, hits: &mut Vec<Hit>) {
     let start = node.start_byte();
     let end = node
@@ -283,7 +279,7 @@ fn emit_sig(path: &str, node: Node, src: &[u8], rank: u8, hits: &mut Vec<Hit>) {
     });
 }
 
-fn refs(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+fn refs(q: &Query, _lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
     run_q(q, root, src, |m, query| {
         if let Some(n) = cap(m, query, "id") {
             if text(n, src) == name {
@@ -294,19 +290,18 @@ fn refs(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Ve
     });
 }
 
-fn calls(q: &Query, root: Node, src: &[u8], path: &str, name: &str, opts: &Opts, caller_mode: bool, hits: &mut Vec<Hit>) {
+fn calls(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, opts: &Opts, caller_mode: bool, hits: &mut Vec<Hit>) {
     run_q(q, root, src, |m, query| {
         let fnode = match cap(m, query, "fn") {
             Some(n) => n,
             None => return,
         };
-        let target = match fnode.kind() {
-            "identifier" => text(fnode, src).to_string(),
-            "field_expression" => fnode
-                .child_by_field_name("field")
-                .map(|f| text(f, src).to_string())
-                .unwrap_or_default(),
-            _ => return,
+        let target = if lang.is_leaf(fnode.kind()) {
+            text(fnode, src).to_string()
+        } else if let Some(f) = lang.member_field(fnode) {
+            text(f, src).to_string()
+        } else {
+            return;
         };
         if target != name {
             return;
@@ -319,26 +314,24 @@ fn calls(q: &Query, root: Node, src: &[u8], path: &str, name: &str, opts: &Opts,
         }
         let call = cap(m, query, "call").unwrap_or(fnode);
         let (line, col, t) = line_of(call, src);
-        let extra = if caller_mode { enclosing_fn(call, src).map(|f| format!("in {}()", f)) } else { None };
+        let extra = if caller_mode { enclosing_fn(call, src, lang).map(|f| format!("in {}()", f)) } else { None };
         let kind = if caller_mode { Kind::Caller } else { Kind::Call };
         hits.push(Hit { extra, ..Hit::new(path, line, col, kind, t) });
     });
 }
 
-fn writes(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+fn writes(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
     run_q(q, root, src, |m, query| {
         let lhs = match cap(m, query, "lhs") {
             Some(n) => n,
             None => return,
         };
-        // Match either the LEAF written symbol (`veilwin`) OR the full access path as
-        // typed (`G.veilwin`, `c->animation.action`) — whitespace-insensitive. A query
-        // containing `.`/`->`/`[` is treated as a path; a bare name matches the leaf.
-        let leaf = base_ident(lhs, src).map(|(_, s)| s);
+        // Match the leaf written symbol OR the full access path as typed
+        // (`g.field`, `$this->x`, `c->animation.action`), whitespace-insensitive.
+        let leaf = base_ident(lhs, src, lang).map(|(_, s)| s);
         let full = strip_ws(text(lhs, src));
         let want = strip_ws(name);
-        let matched = leaf.as_deref() == Some(name) || full == want;
-        if !matched {
+        if leaf.as_deref() != Some(name) && full != want {
             return;
         }
         let w = cap(m, query, "w").unwrap_or(lhs);
@@ -347,9 +340,7 @@ fn writes(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut 
     });
 }
 
-/// Fields of a struct/union — one line each, so an agent can learn a type's shape
-/// without reading (and paying for) the whole definition.
-fn members(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+fn members(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
     run_q(q, root, src, |m, query| {
         let nn = match cap(m, query, "n") {
             Some(n) => n,
@@ -364,7 +355,7 @@ fn members(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut
         };
         let mut c = body.walk();
         for child in body.named_children(&mut c) {
-            if child.kind() == "field_declaration" {
+            if lang.is_member_child(child.kind()) {
                 let (line, col, t) = line_of(child, src);
                 hits.push(Hit::new(path, line, col, Kind::Def, t));
             }
@@ -372,16 +363,13 @@ fn members(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut
     });
 }
 
-/// `show <F>` — the verbatim, line-numbered body of a symbol. Kills the follow-up
-/// Read after a `defs`: pith already knows the node bounds, so it just prints them.
-/// Prefers a real definition (with body) over a bare prototype.
-fn show(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+fn show(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
     run_q(q, root, src, |m, query| {
         let decl = match cap(m, query, "decl") {
             Some(n) => n,
             None => return,
         };
-        let (_, got) = match base_ident(decl, src) {
+        let (_, got) = match base_ident(decl, src, lang) {
             Some(v) => v,
             None => return,
         };
@@ -410,8 +398,6 @@ fn show(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Ve
     });
 }
 
-/// Render a node's source as `\t`-indented, line-numbered text (like `Read`), capped
-/// so one giant function can't blow the budget — the cap is announced inline.
 fn line_numbered(node: Node, src: &[u8]) -> String {
     const MAX: usize = 400;
     let s = std::str::from_utf8(src).unwrap_or("");
@@ -424,135 +410,137 @@ fn line_numbered(node: Node, src: &[u8]) -> String {
             out.push_str(&format!("… +{} more lines (body truncated)\n", end - start + 1 - MAX));
             break;
         }
-        let line = s.lines().nth(row).unwrap_or("");
-        out.push_str(&format!("{}\t{}\n", row + 1, line));
+        out.push_str(&format!("{}\t{}\n", row + 1, s.lines().nth(row).unwrap_or("")));
         n += 1;
     }
     out
 }
 
-/// `dispatch <F>` — every site where F is used AS A VALUE, not called: assigned to a
-/// struct field / listener (`.notify = F`), passed as `&F`, stored in an ops table.
-/// This is the indirect-dispatch wiring that both grep and a direct `callers` miss —
-/// in a callback-heavy Wayland codebase it's where the real edge lives.
-fn dispatch(q: &Query, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+fn dispatch(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
     run_q(q, root, src, |m, query| {
         let n = match cap(m, query, "id") {
             Some(n) => n,
             None => return,
         };
-        if n.kind() != "identifier" || text(n, src) != name {
+        if !lang.is_leaf(n.kind()) || text(n, src) != name {
             return;
         }
-        // Reject F where it is the callee of a direct call: `F(...)`.
+        // Reject F where it is CALLED (direct call), or is the definition's own name.
+        if lang.is_callee(n) {
+            return;
+        }
         if let Some(p) = n.parent() {
-            if p.kind() == "call_expression"
-                && p.child_by_field_name("function").map(|f| f.id()) == Some(n.id())
-            {
+            if lang.is_def_kind(p.kind()) && p.child_by_field_name("name").map(|c| c.id()) == Some(n.id()) {
                 return;
             }
-            // Reject the definition/declaration name itself.
-            if matches!(p.kind(), "function_declarator" | "init_declarator") {
+            if matches!(p.kind(), "function_declarator" | "init_declarator" | "variable_declarator")
+                && p.child_by_field_name("declarator").or_else(|| p.child_by_field_name("name")).map(|c| c.id()) == Some(n.id())
+            {
                 return;
             }
         }
         let (line, col, t) = line_of(n, src);
-        // If it's a designated initializer (`.notify = F`), surface the field it wires.
+        // Designated/keyed initializer → surface the field being wired.
         let extra = n
             .parent()
-            .filter(|p| p.kind() == "initializer_pair")
-            .and_then(|p| p.child_by_field_name("designator"))
+            .filter(|p| matches!(p.kind(), "initializer_pair" | "pair"))
+            .and_then(|p| p.child_by_field_name("designator").or_else(|| p.child_by_field_name("key")))
             .map(|d| format!("wires {}", text(d, src).trim()));
         hits.push(Hit { extra, ..Hit::new(path, line, col, Kind::Dispatch, t) });
     });
 }
 
+fn grep(src: &[u8], path: &str, pat: &str, hits: &mut Vec<Hit>) {
+    let s = std::str::from_utf8(src).unwrap_or("");
+    for (i, raw) in s.lines().enumerate() {
+        if let Some(col) = raw.find(pat) {
+            hits.push(Hit::new(path, i + 1, col + 1, Kind::Grep, src_line(src, i)));
+        }
+    }
+}
+
 // ── call graph (transitive: `path` and `impact`) ────────────────────────────
 
-/// A whole-project direct-call graph, built in one pass. Edges are function→function
-/// (a call_expression to a bare identifier, attributed to its enclosing function).
-/// Indirect dispatch (`listener->notify()`) is NOT an edge here — use `dispatch` to
-/// find those wiring points; `path` traversal is over resolvable direct calls only.
+/// A whole-project direct-call graph. Edges are function→function (a direct call
+/// attributed to its enclosing function). Built per-file with each file's language.
 #[derive(Default)]
 pub struct Graph {
-    /// caller → (callee → representative call site)
     edges: HashMap<String, HashMap<String, (String, usize)>>,
-    /// callee → callers (reverse, for `impact`)
     redges: HashMap<String, HashSet<String>>,
-    /// function name → definition site
     pub defs: HashMap<String, (String, usize)>,
-    /// functions that are tests or live in a test file (for coverage flagging)
     tests: HashSet<String>,
 }
 
 fn is_test_context(label: &str, fname: &str) -> bool {
-    label.contains("/test") || label.contains("test/") || label.contains("_test.")
+    label.contains("/test") || label.contains("test/") || label.contains("_test.") || label.contains(".test.") || label.contains(".spec.")
         || fname.starts_with("test_") || fname.starts_with("Test")
 }
 
-/// Build the call graph from `(label, source)` pairs. Single pass, thread-local parser.
-pub fn build_graph(files: &[(String, String)]) -> Graph {
-    let lang = tree_sitter_c::language();
-    let defs_q = Query::new(&lang, DEFS_Q).expect("defs query");
-    let calls_q = Query::new(&lang, CALLS_Q).expect("calls query");
+/// Build the call graph from `(label, source, lang)` tuples. One pass, parsers reused.
+pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
+    let mut defs_qs: HashMap<Lang, Query> = HashMap::new();
+    let mut calls_qs: HashMap<Lang, Query> = HashMap::new();
+    for &lang in &Lang::ALL {
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.defs_q()) {
+            defs_qs.insert(lang, q);
+        }
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.calls_q()) {
+            calls_qs.insert(lang, q);
+        }
+    }
     let mut g = Graph::default();
 
-    for (label, src) in files {
+    for (label, src, lang) in files {
         let bytes = src.as_bytes();
-        let tree = match PARSER.with(|p| p.borrow_mut().parse(src, None)) {
+        let tree = match parse_with(*lang, src) {
             Some(t) => t,
             None => continue,
         };
         let root = tree.root_node();
 
-        // definitions (functions only — the graph is over callable symbols)
-        run_q(&defs_q, root, bytes, |m, query| {
-            let is_fn = m
-                .captures
-                .iter()
-                .any(|c| query.capture_names()[c.index as usize] == "fn");
-            if !is_fn {
-                return;
-            }
-            if let Some(decl) = cap(m, query, "decl") {
-                if let Some((_, name)) = base_ident(decl, bytes) {
-                    let line = decl.start_position().row + 1;
-                    g.defs.entry(name.clone()).or_insert((label.clone(), line));
-                    if is_test_context(label, &name) {
-                        g.tests.insert(name);
+        if let Some(dq) = defs_qs.get(lang) {
+            run_q(dq, root, bytes, |m, query| {
+                let is_fn = m.captures.iter().any(|c| query.capture_names()[c.index as usize] == "fn");
+                if !is_fn {
+                    return;
+                }
+                if let Some(decl) = cap(m, query, "decl") {
+                    if let Some((_, name)) = base_ident(decl, bytes, *lang) {
+                        let line = decl.start_position().row + 1;
+                        g.defs.entry(name.clone()).or_insert((label.clone(), line));
+                        if is_test_context(label, &name) {
+                            g.tests.insert(name);
+                        }
                     }
                 }
-            }
-        });
-
-        // direct-call edges: callee attributed to its enclosing function
-        run_q(&calls_q, root, bytes, |m, query| {
-            let fnode = match cap(m, query, "fn") {
-                Some(n) => n,
-                None => return,
-            };
-            let callee = match fnode.kind() {
-                "identifier" => text(fnode, bytes).to_string(),
-                _ => return, // indirect / member calls are not direct edges
-            };
-            let call = cap(m, query, "call").unwrap_or(fnode);
-            if let Some(caller) = enclosing_fn(call, bytes) {
-                let site = (label.clone(), call.start_position().row + 1);
-                g.edges
-                    .entry(caller.clone())
-                    .or_default()
-                    .entry(callee.clone())
-                    .or_insert(site);
-                g.redges.entry(callee).or_default().insert(caller);
-            }
-        });
+            });
+        }
+        if let Some(cq) = calls_qs.get(lang) {
+            run_q(cq, root, bytes, |m, query| {
+                let fnode = match cap(m, query, "fn") {
+                    Some(n) => n,
+                    None => return,
+                };
+                let callee = if lang.is_leaf(fnode.kind()) {
+                    text(fnode, bytes).to_string()
+                } else if let Some(f) = lang.member_field(fnode) {
+                    text(f, bytes).to_string()
+                } else {
+                    return;
+                };
+                let call = cap(m, query, "call").unwrap_or(fnode);
+                if let Some(caller) = enclosing_fn(call, bytes, *lang) {
+                    let site = (label.clone(), call.start_position().row + 1);
+                    g.edges.entry(caller.clone()).or_default().entry(callee.clone()).or_insert(site);
+                    g.redges.entry(callee).or_default().insert(caller);
+                }
+            });
+        }
     }
     g
 }
 
 impl Graph {
-    /// Shortest direct-call path from `a` to `b`, as the chain of function names plus
-    /// the call site entering each hop. None if `b` is unreachable from `a`.
     pub fn path(&self, a: &str, b: &str) -> Option<Vec<(String, Option<(String, usize)>)>> {
         if a == b {
             return Some(vec![(a.to_string(), None)]);
@@ -587,18 +575,12 @@ impl Graph {
         names.reverse();
         let mut out = Vec::new();
         for (i, name) in names.iter().enumerate() {
-            let site = if i == 0 {
-                None
-            } else {
-                self.edges.get(names[i - 1]).and_then(|m| m.get(*name)).cloned()
-            };
+            let site = if i == 0 { None } else { self.edges.get(names[i - 1]).and_then(|m| m.get(*name)).cloned() };
             out.push((name.to_string(), site));
         }
         out
     }
 
-    /// Every function that transitively reaches `f` (reverse reachability), each with
-    /// its shortest hop-distance. Plus whether any of them — or `f` — is a test.
     pub fn impact(&self, f: &str) -> (Vec<(String, usize)>, bool) {
         let mut seen: HashMap<&str, usize> = HashMap::new();
         let mut q = VecDeque::new();
@@ -616,27 +598,12 @@ impl Graph {
             }
         }
         let covered = seen.keys().any(|k| self.tests.contains(*k));
-        let mut out: Vec<(String, usize)> = seen
-            .into_iter()
-            .filter(|(_, d)| *d > 0)
-            .map(|(k, d)| (k.to_string(), d))
-            .collect();
+        let mut out: Vec<(String, usize)> = seen.into_iter().filter(|(_, d)| *d > 0).map(|(k, d)| (k.to_string(), d)).collect();
         out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         (out, covered)
     }
 
     pub fn def_site(&self, name: &str) -> Option<&(String, usize)> {
         self.defs.get(name)
-    }
-}
-
-/// Literal substring fallback with the same output contract. No regex in v1 — exact,
-/// predictable, zero false-positive surprises.
-fn grep(src: &[u8], path: &str, pat: &str, hits: &mut Vec<Hit>) {
-    let s = std::str::from_utf8(src).unwrap_or("");
-    for (i, raw) in s.lines().enumerate() {
-        if let Some(col) = raw.find(pat) {
-            hits.push(Hit::new(path, i + 1, col + 1, Kind::Grep, src_line(src, i)));
-        }
     }
 }

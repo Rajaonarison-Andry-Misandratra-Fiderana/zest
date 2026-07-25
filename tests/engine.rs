@@ -3,6 +3,7 @@
 //! against grammar/refactor drift. These encode the exact behaviours that make pith
 //! trustworthy for an agent: right lines, no false positives, def-before-proto.
 
+use pith::lang::Lang;
 use pith::model::{Kind, Opts};
 use pith::query::{prepare, search_file, Cmd};
 
@@ -34,7 +35,7 @@ static struct ops OPS = { .run = caller_fn };   // callback wiring, not a call
 "#;
 
 fn find(cmd: Cmd) -> Vec<pith::model::Hit> {
-    search_file("t.c", SRC, &prepare(cmd), &Opts::default())
+    search_file("t.c", SRC, Lang::C, &prepare(cmd), &Opts::default())
 }
 
 #[test]
@@ -87,7 +88,7 @@ fn writes_matches_full_access_path() {
 fn calls_arg_filter() {
     let mut opts = Opts::default();
     opts.arg = Some("true".into());
-    let hits = search_file("t.c", SRC, &prepare(Cmd::Calls("bar".into())), &opts);
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Calls("bar".into())), &opts);
     assert_eq!(hits.len(), 1, "arg filter should keep only the true call");
     assert_eq!(hits[0].line, 11);
 }
@@ -102,7 +103,7 @@ fn callers_labels_enclosing_fn() {
 
 #[test]
 fn sig_has_no_body() {
-    let hits = search_file("t.c", SRC, &prepare(Cmd::Sig("foo".into())), &Opts::default());
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Sig("foo".into())), &Opts::default());
     let def = hits.iter().find(|h| h.line == 6).unwrap();
     assert!(!def.text.contains('{'), "sig leaked the body: {}", def.text);
     assert!(def.text.contains("foo(int a)"), "sig malformed: {}", def.text);
@@ -114,7 +115,7 @@ fn grep_matches_string_literal() {
     // Regression: grep is a raw substring scan, so a quoted string literal is found
     // exactly like any other text. (Field reports of "grep 0 on a literal" were cwd
     // scope, not a literal-handling gap.)
-    let hits = search_file("t.c", SRC, &prepare(Cmd::Grep("\"ctx-literal-42\"".into())), &Opts::default());
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Grep("\"ctx-literal-42\"".into())), &Opts::default());
     assert_eq!(hits.len(), 1, "string literal not found by grep");
     assert!(hits[0].text.contains("MARKER"));
 }
@@ -128,7 +129,7 @@ fn members_lists_fields() {
 
 #[test]
 fn show_prints_line_numbered_body() {
-    let hits = search_file("t.c", SRC, &prepare(Cmd::Show("foo".into())), &Opts::default());
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Show("foo".into())), &Opts::default());
     let def = hits.iter().find(|h| h.line == 6).unwrap();
     assert!(def.kind.is_block());
     assert!(def.text.contains("6\t"), "missing line number: {}", def.text);
@@ -139,7 +140,7 @@ fn show_prints_line_numbered_body() {
 fn dispatch_finds_callback_wiring_not_calls() {
     // caller_fn is wired into OPS.run as a value — dispatch must find that, and must
     // NOT report the call `foo(9)` (foo is called, not dispatched) nor the definition.
-    let hits = search_file("t.c", SRC, &prepare(Cmd::Dispatch("caller_fn".into())), &Opts::default());
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Dispatch("caller_fn".into())), &Opts::default());
     assert_eq!(hits.len(), 1, "expected exactly the wiring site: {:?}", hits.iter().map(|h| h.line).collect::<Vec<_>>());
     assert!(hits[0].text.contains(".run"), "wiring line: {}", hits[0].text);
     assert_eq!(hits[0].extra.as_deref(), Some("wires .run"));
@@ -148,7 +149,7 @@ fn dispatch_finds_callback_wiring_not_calls() {
 #[test]
 fn graph_path_and_impact() {
     use pith::query::build_graph;
-    let g = build_graph(&[("t.c".to_string(), SRC.to_string())]);
+    let g = build_graph(&[("t.c".to_string(), SRC.to_string(), Lang::C)]);
     // caller_fn calls foo → a direct path of length 2
     let chain = g.path("caller_fn", "foo").expect("path caller_fn → foo");
     assert_eq!(chain.first().unwrap().0, "caller_fn");

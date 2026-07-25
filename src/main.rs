@@ -5,6 +5,7 @@
 //! instead of one rich blob it must read and filter. The machine does the filtering;
 //! the agent pays only for signal.
 
+use pith::lang::Lang;
 use pith::model::Opts;
 use pith::query::Cmd;
 use pith::{model, output, query, walk};
@@ -13,7 +14,11 @@ use std::path::Path;
 use std::process::exit;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const HELP: &str = r#"pith — AST-aware code search for agents (C-first, indexless)
+const HELP: &str = r#"pith — AST-aware code search for agents (indexless)
+
+LANGUAGES
+    C/C++ (.c .h .cc .cpp .hpp …), JavaScript (.js .jsx .mjs .cjs),
+    TypeScript (.ts .tsx .mts), PHP (.php .phtml). Language picked per file.
 
 USAGE
     pith <command> <name> [options]
@@ -152,9 +157,15 @@ fn main() {
     let files = walk::collect(root, &opts);
     let n_files = files.len();
 
-    // Compile the command's query ONCE, then parse + search every file in parallel.
-    // Each worker thread reuses a single parser (thread-local inside search_file).
-    let prep = query::prepare(cmd);
+    // Compile the command's query ONCE, for the languages actually present. Each worker
+    // thread reuses a parser per language (thread-local inside search_file).
+    let present: Vec<Lang> = {
+        let mut s: Vec<Lang> = files.iter().filter_map(|p| Lang::from_path(p)).collect();
+        s.sort_by_key(|l| *l as u8);
+        s.dedup();
+        s
+    };
+    let prep = query::prepare_for(cmd, &present);
     let skipped = AtomicUsize::new(0);
     let hits: Vec<model::Hit> = files
         .par_iter()
@@ -162,6 +173,10 @@ fn main() {
             // Read as bytes + lossy-decode so a non-UTF-8 file is still searched
             // instead of silently dropped. Only a real IO error skips a file — and
             // that is counted + reported, so a "0 hits" result is trustworthy.
+            let lang = match Lang::from_path(p) {
+                Some(l) => l,
+                None => return Vec::new(),
+            };
             let bytes = match std::fs::read(p) {
                 Ok(b) => b,
                 Err(_) => {
@@ -171,7 +186,7 @@ fn main() {
             };
             let src = String::from_utf8_lossy(&bytes);
             let label = p.strip_prefix("./").unwrap_or(p).to_string_lossy().to_string();
-            query::search_file(&label, &src, &prep, &opts)
+            query::search_file(&label, &src, lang, &prep, &opts)
         })
         .collect();
 
@@ -187,12 +202,13 @@ fn main() {
 /// the whole-project direct-call graph once, then traverse it.
 fn run_graph(cmd: &str, positional: &[String], opts: &model::Opts) -> i32 {
     let files = walk::collect(Path::new("."), opts);
-    let pairs: Vec<(String, String)> = files
+    let pairs: Vec<(String, String, Lang)> = files
         .iter()
         .filter_map(|p| {
+            let lang = Lang::from_path(p)?;
             let bytes = std::fs::read(p).ok()?;
             let label = p.strip_prefix("./").unwrap_or(p).to_string_lossy().to_string();
-            Some((label, String::from_utf8_lossy(&bytes).into_owned()))
+            Some((label, String::from_utf8_lossy(&bytes).into_owned(), lang))
         })
         .collect();
     let g = query::build_graph(&pairs);

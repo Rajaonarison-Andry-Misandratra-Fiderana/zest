@@ -6,7 +6,7 @@ Complete reference for `pith`, the AST-aware code-search CLI.
 > Every change to a command, flag, output format, or exit code MUST be reflected
 > here in the same commit. If it isn't documented here, it doesn't exist.
 
-Version: 0.1 · Language scope: C/C++ (`.c .h .cc .cpp .cxx .hpp .hh .hxx`)
+Version: 0.2 · Languages: C/C++, JavaScript, TypeScript (+TSX), PHP (detected per file)
 
 ---
 
@@ -213,7 +213,7 @@ Flags come **after** the command and name: `pith refs isoverview --count`, not
 {"path":"src/x.c","line":42,"col":3,"kind":"call","text":"foo(bar);","extra":"in baz()"}
 {"more":17}
 ```
-`kind` ∈ `def sig ref call caller write grep`.
+`kind` ∈ `def sig show dispatch write call caller ref grep`.
 
 ### Exit codes
 | Code | Meaning |
@@ -278,9 +278,34 @@ deterministic, capped, and cheap. The machine filters; you pay only for signal.
 
 ---
 
-## 8. Limits (v1)
+## 8. Languages
 
-- C/C++ only (tree-sitter-c). Other grammars can be added behind the same interface.
+pith picks the grammar from each file's extension, so a mixed repo just works.
+
+| Language | Extensions |
+|---|---|
+| C / C++    | `.c .h .cc .cpp .cxx .hpp .hh .hxx` |
+| JavaScript | `.js .jsx .mjs .cjs` |
+| TypeScript | `.ts .mts .cts` · TSX `.tsx` |
+| PHP        | `.php .phtml` |
+
+What each command does across languages:
+- **Solid everywhere:** `defs`, `refs`, `show`, `sig`, `callers`, `calls`, `writes`,
+  `members`, `grep`, `dispatch`.
+  - `defs` catches each language's definition shapes — C functions/structs/typedefs/
+    macros; JS `function`/`const F = () =>`/`class`/method; TS also interfaces/types/
+    enums; PHP functions/classes/traits/interfaces.
+  - `writes` matches the leaf or the full path in every language: `g.field` (C),
+    `obj.count` / `this.token` (JS/TS), `$this->last` (PHP).
+  - `members` lists class/interface/struct/trait bodies.
+  - `dispatch` finds callback wiring per language: C `.notify = F` / `LISTEN(…, F)`;
+    JS `addEventListener('x', F)` / `onClick={F}`; PHP `$cb = F` / `call_user_func(F)`.
+- **Best-effort in dynamic languages:** `path`/`impact` traverse the direct-call graph.
+  Precise in C/PHP; in JS/TS, higher-order and dynamic dispatch mean some edges aren't
+  resolvable — the result is direct calls only (never a guessed edge).
+
+## 9. Limits
+
 - `grep` is literal (no regex).
 - **Searches under the current directory only.** pith walks `.` — run it from the
   repo root, not a subdir, or a sibling directory (e.g. `lemonctl/` while you're in
