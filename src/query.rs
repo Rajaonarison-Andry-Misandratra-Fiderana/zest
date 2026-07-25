@@ -607,77 +607,35 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
         }
     }
 
-    // Per file → (defs, edges). Parsed concurrently, each worker owns its parser.
-    type DefE = (String, usize, bool); // name, line, is_test  (path is the file's)
-    type EdgeE = (String, String, usize); // caller, callee, line
-    let partials: Vec<(String, Vec<DefE>, Vec<EdgeE>)> = files
+    // Per file → its cache Entry (defs + edges), parsed concurrently — OR reused from
+    // the content-hash cache when the file is unchanged (the ultra-fast repeat path).
+    let cached = crate::cache::load();
+    let partials: Vec<(String, u64, crate::cache::Entry)> = files
         .par_iter()
         .map(|(label, src, lang)| {
-            let bytes = src.as_bytes();
-            let mut defs = Vec::new();
-            let mut edges = Vec::new();
-            let tree = match parse_with(*lang, src) {
-                Some(t) => t,
-                None => return (label.clone(), defs, edges),
+            let h = crate::cache::content_hash(src);
+            let entry = match cached.get(&h) {
+                Some(e) => e.clone(),
+                None => extract_file(src, *lang, defs_qs.get(lang), calls_qs.get(lang)),
             };
-            let root = tree.root_node();
-            // Function definition spans in this file: (start_byte, end_byte, name).
-            // Used to attribute each call to its enclosing function by byte-range
-            // containment — O(calls × funcs) instead of walking every call's parent
-            // chain to the root (which is O(calls × file-height) = quadratic, and made
-            // a single big file dominate the whole graph build).
-            let mut funcs: Vec<(usize, usize, String)> = Vec::new();
-            if let Some(dq) = defs_qs.get(lang) {
-                run_q(dq, root, bytes, |m, query| {
-                    let fn_node = m.captures.iter().find(|c| query.capture_names()[c.index as usize] == "fn").map(|c| c.node);
-                    let fn_node = match fn_node {
-                        Some(n) => n,
-                        None => return,
-                    };
-                    if let Some(decl) = cap(m, query, "decl") {
-                        if let Some((_, name)) = base_ident(decl, bytes, *lang) {
-                            let line = decl.start_position().row + 1;
-                            defs.push((name.clone(), line, is_test_context(label, &name)));
-                            funcs.push((fn_node.start_byte(), fn_node.end_byte(), name));
-                        }
-                    }
-                });
-            }
-            if let Some(cq) = calls_qs.get(lang) {
-                run_q(cq, root, bytes, |m, query| {
-                    let fnode = match cap(m, query, "fn") {
-                        Some(n) => n,
-                        None => return,
-                    };
-                    let callee = if lang.is_leaf(fnode.kind()) {
-                        text(fnode, bytes).to_string()
-                    } else if let Some(f) = lang.member_field(fnode) {
-                        text(f, bytes).to_string()
-                    } else {
-                        return;
-                    };
-                    let call = cap(m, query, "call").unwrap_or(fnode);
-                    let co = call.start_byte();
-                    // innermost enclosing function = the containing one with the largest start.
-                    if let Some((_, _, caller)) = funcs
-                        .iter()
-                        .filter(|(s, e, _)| *s <= co && co < *e)
-                        .max_by_key(|(s, _, _)| *s)
-                    {
-                        edges.push((caller.clone(), callee, call.start_position().row + 1));
-                    }
-                });
-            }
-            (label.clone(), defs, edges)
+            (label.clone(), h, entry)
         })
         .collect();
 
-    // Deterministic sequential merge (files order preserved by collect()).
+    // Rebuild + persist the cache from exactly this run's files (prunes stale entries).
+    let mut fresh = HashMap::new();
+    for (_, h, e) in &partials {
+        fresh.entry(*h).or_insert_with(|| e.clone());
+    }
+    crate::cache::save(&fresh);
+
+    // Deterministic sequential merge (files order preserved by collect()). is_test is
+    // applied here from the LABEL (path), not cached.
     let mut g = Graph::default();
-    for (label, defs, edges) in partials {
-        for (name, line, is_test) in defs {
+    for (label, _h, (defs, edges)) in partials {
+        for (name, line) in defs {
             g.defs.entry(name.clone()).or_insert((label.clone(), line));
-            if is_test {
+            if is_test_context(&label, &name) {
                 g.tests.insert(name);
             }
         }
@@ -687,6 +645,56 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
         }
     }
     g
+}
+
+/// Parse one file and extract its (defs, edges) — the cacheable, path-independent unit.
+/// Calls are attributed to their enclosing function by byte-range containment (O(calls
+/// × funcs), no parent-walk), so one huge file can't dominate.
+fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&Query>) -> crate::cache::Entry {
+    let bytes = src.as_bytes();
+    let mut defs = Vec::new();
+    let mut edges = Vec::new();
+    let tree = match parse_with(lang, src) {
+        Some(t) => t,
+        None => return (defs, edges),
+    };
+    let root = tree.root_node();
+    let mut funcs: Vec<(usize, usize, String)> = Vec::new();
+    if let Some(dq) = defs_q {
+        run_q(dq, root, bytes, |m, query| {
+            let fn_node = match m.captures.iter().find(|c| query.capture_names()[c.index as usize] == "fn").map(|c| c.node) {
+                Some(n) => n,
+                None => return,
+            };
+            if let Some(decl) = cap(m, query, "decl") {
+                if let Some((_, name)) = base_ident(decl, bytes, lang) {
+                    defs.push((name.clone(), decl.start_position().row + 1));
+                    funcs.push((fn_node.start_byte(), fn_node.end_byte(), name));
+                }
+            }
+        });
+    }
+    if let Some(cq) = calls_q {
+        run_q(cq, root, bytes, |m, query| {
+            let fnode = match cap(m, query, "fn") {
+                Some(n) => n,
+                None => return,
+            };
+            let callee = if lang.is_leaf(fnode.kind()) {
+                text(fnode, bytes).to_string()
+            } else if let Some(f) = lang.member_field(fnode) {
+                text(f, bytes).to_string()
+            } else {
+                return;
+            };
+            let call = cap(m, query, "call").unwrap_or(fnode);
+            let co = call.start_byte();
+            if let Some((_, _, caller)) = funcs.iter().filter(|(s, e, _)| *s <= co && co < *e).max_by_key(|(s, _, _)| *s) {
+                edges.push((caller.clone(), callee, call.start_position().row + 1));
+            }
+        });
+    }
+    (defs, edges)
 }
 
 impl Graph {

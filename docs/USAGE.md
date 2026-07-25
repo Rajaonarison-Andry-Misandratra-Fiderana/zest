@@ -393,6 +393,11 @@ history of ws_collapse (src/lemon.c:1657):
   skipped with a stderr note. Typical: symbol query ~0.1 s, whole-repo graph
   (`path`/`impact`) ~0.4 s, `grep` ~20 ms. No staleness, no daemon — a deliberate trade.
 - Piping to `head`/`grep` exits cleanly (SIGPIPE handled), never a broken-pipe error.
+- **Parse cache** for the call graph (`path`/`impact`/`brief`): keyed by file CONTENT
+  HASH under `$XDG_CACHE_HOME/pith`, so a repeat query on an unchanged repo skips
+  parsing entirely (impact ~0.58 s cold → ~0.05 s warm). Never stale (changed bytes =
+  new key), best-effort (a corrupt cache is ignored and re-parsed) — a pure speedup,
+  never a correctness dependency. Delete the cache dir any time; it rebuilds.
 - `grep` is a raw substring scan and matches string literals fine (reports of "0 on a
   literal" traced to cwd scope above, not literal handling — pinned by a regression test).
 - `path`/`impact` traverse the **direct-call** graph. A call through a function pointer

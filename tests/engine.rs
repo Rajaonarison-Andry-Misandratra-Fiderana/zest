@@ -147,6 +147,18 @@ fn dispatch_finds_callback_wiring_not_calls() {
 }
 
 #[test]
+fn graph_cache_cold_and_warm_agree() {
+    // Building twice must give identical results — the content-hash cache is a pure
+    // speedup, never a correctness change (2nd build reuses the cached extraction).
+    use pith::query::build_graph;
+    let files = [("t.c".to_string(), SRC.to_string(), Lang::C)];
+    let a = build_graph(&files).impact("foo");
+    let b = build_graph(&files).impact("foo");
+    assert_eq!(a, b, "cold vs warm impact must match");
+    assert!(build_graph(&files).path("caller_fn", "foo").is_some());
+}
+
+#[test]
 fn graph_path_and_impact() {
     use pith::query::build_graph;
     let g = build_graph(&[("t.c".to_string(), SRC.to_string(), Lang::C)]);
