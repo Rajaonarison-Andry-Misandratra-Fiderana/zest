@@ -159,6 +159,30 @@ fn graph_cache_cold_and_warm_agree() {
 }
 
 #[test]
+fn dead_is_transitive_and_callback_aware() {
+    use pith::query::build_graph;
+    let src = "static int dead_fn(void){return 0;}\n\
+               static int only_caller(void){return dead_fn();}\n\
+               static void cb(void){}\n\
+               static int live(void){return 1;}\n\
+               void reg(void){ set_handler(cb); }\n\
+               int main(void){ return live(); }\n";
+    let g = build_graph(&[("m.c".to_string(), src.to_string(), Lang::C)]);
+    assert!(g.is_reachable("live", &[]));            // main → live
+    assert!(g.is_reachable("cb", &[]));              // callback (value-use) → root
+    // dead_fn HAS a caller (only_caller) but only_caller is itself dead → dead_fn dead.
+    // Exactly what `callers` alone gets wrong.
+    assert!(!g.is_reachable("dead_fn", &[]));
+    assert!(!g.is_reachable("only_caller", &[]));
+    let (dead, _) = g.dead(&[]);
+    let names: Vec<&str> = dead.iter().map(|(n, _, _)| n.as_str()).collect();
+    assert!(names.contains(&"dead_fn") && names.contains(&"only_caller"), "dead: {:?}", names);
+    assert!(!names.contains(&"cb"), "a callback must never be reported dead");
+    assert!(!names.contains(&"live") && !names.contains(&"main"));
+    assert!(g.is_reachable("only_caller", &["only_caller".to_string()])); // --root revives
+}
+
+#[test]
 fn graph_path_and_impact() {
     use pith::query::build_graph;
     let g = build_graph(&[("t.c".to_string(), SRC.to_string(), Lang::C)]);

@@ -368,6 +368,27 @@ pith apply add --body-file fix.txt --check "gcc -c m.c -o /dev/null"
 # on a failing check: "check FAILED → rolled back m.c (no change)" (exit 1)
 ```
 
+### `pith dead` · `pith reachable <fn>`  — is it actually live?
+Entry-point **reachability**, the transitive answer `callers` can't give: a function
+with callers is still dead if all its callers are. Roots = `main`, every function used
+as a **value** (callbacks / function pointers — so a `wl_listener.notify = f` stays
+live), every test, plus any `--root <name>`.
+
+- `pith reachable <fn>` → `REACHABLE` (exit 0) or `UNREACHABLE — source-level dead`
+  (exit 1); exit 2 if not defined.
+- `pith dead` → every unreachable function, `path:line: name` (`--count`, `--json`).
+
+```
+pith reachable parse_color   → UNREACHABLE — source-level dead (its only caller is itself dead)
+pith dead --count            → 94
+```
+
+**Scope, honestly:** source-level only. It does NOT expand macros, evaluate `#ifdef` /
+build features, or model the linker — so it's a **candidate list, not a proof** (pair
+with `ld --gc-sections`, which does the whole-program closure but false-positives on
+inlined code that `pith reachable` then rescues). Callbacks are covered; anything
+reached through a construct pith doesn't parse is not.
+
 ### `pith history <sym>`
 The commits that changed the symbol's **own lines** (`git log -L`), so the agent knows
 if a bug is new and who last touched it. Falls back to whole-file history if the range

@@ -581,6 +581,10 @@ pub struct Graph {
     redges: HashMap<String, HashSet<String>>,
     pub defs: HashMap<String, (String, usize)>,
     tests: HashSet<String>,
+    /// Defined functions whose name is used somewhere AS A VALUE (a callback / function
+    /// pointer) — reachability roots, since the event loop / caller of the pointer can
+    /// invoke them without a direct call edge.
+    value_referenced: HashSet<String>,
 }
 
 fn is_test_context(label: &str, fname: &str) -> bool {
@@ -598,12 +602,16 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
     present.dedup();
     let mut defs_qs: HashMap<Lang, Query> = HashMap::new();
     let mut calls_qs: HashMap<Lang, Query> = HashMap::new();
+    let mut refs_qs: HashMap<Lang, Query> = HashMap::new();
     for &lang in &present {
         if let Ok(q) = Query::new(&lang.ts_language(), lang.defs_q()) {
             defs_qs.insert(lang, q);
         }
         if let Ok(q) = Query::new(&lang.ts_language(), lang.calls_q()) {
             calls_qs.insert(lang, q);
+        }
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.refs_q()) {
+            refs_qs.insert(lang, q);
         }
     }
 
@@ -616,7 +624,7 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
             let h = crate::cache::content_hash(src);
             let entry = match cached.get(&h) {
                 Some(e) => e.clone(),
-                None => extract_file(src, *lang, defs_qs.get(lang), calls_qs.get(lang)),
+                None => extract_file(src, *lang, defs_qs.get(lang), calls_qs.get(lang), refs_qs.get(lang)),
             };
             (label.clone(), h, entry)
         })
@@ -632,7 +640,8 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
     // Deterministic sequential merge (files order preserved by collect()). is_test is
     // applied here from the LABEL (path), not cached.
     let mut g = Graph::default();
-    for (label, _h, (defs, edges)) in partials {
+    let mut all_value_ids: HashSet<String> = HashSet::new();
+    for (label, _h, (defs, edges, value_ids)) in partials {
         for (name, line) in defs {
             g.defs.entry(name.clone()).or_insert((label.clone(), line));
             if is_test_context(&label, &name) {
@@ -643,20 +652,24 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
             g.edges.entry(caller.clone()).or_default().entry(callee.clone()).or_insert((label.clone(), line));
             g.redges.entry(callee).or_default().insert(caller);
         }
+        all_value_ids.extend(value_ids);
     }
+    // A value-used identifier that names a defined function is a callback root.
+    g.value_referenced = all_value_ids.into_iter().filter(|id| g.defs.contains_key(id)).collect();
     g
 }
 
 /// Parse one file and extract its (defs, edges) — the cacheable, path-independent unit.
 /// Calls are attributed to their enclosing function by byte-range containment (O(calls
 /// × funcs), no parent-walk), so one huge file can't dominate.
-fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&Query>) -> crate::cache::Entry {
+fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&Query>, refs_q: Option<&Query>) -> crate::cache::Entry {
     let bytes = src.as_bytes();
     let mut defs = Vec::new();
     let mut edges = Vec::new();
+    let mut value_ids: HashSet<String> = HashSet::new();
     let tree = match parse_with(lang, src) {
         Some(t) => t,
-        None => return (defs, edges),
+        None => return (defs, edges, Vec::new()),
     };
     let root = tree.root_node();
     let mut funcs: Vec<(usize, usize, String)> = Vec::new();
@@ -694,7 +707,33 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
             }
         });
     }
-    (defs, edges)
+    // Value-use identifiers: every leaf identifier that is NOT the callee of a call and
+    // NOT a definition name. Those that name a function (resolved at merge) are callback
+    // roots. Over-collecting plain variable reads is harmless — the merge keeps only the
+    // ones that match a function def (a conservative, keeps-alive filter).
+    if let Some(rq) = refs_q {
+        run_q(rq, root, bytes, |m, query| {
+            let n = match cap(m, query, "id") {
+                Some(n) => n,
+                None => return,
+            };
+            if !lang.is_leaf(n.kind()) || lang.is_callee(n) {
+                return;
+            }
+            if let Some(p) = n.parent() {
+                if lang.is_def_kind(p.kind()) && p.child_by_field_name("name").map(|c| c.id()) == Some(n.id()) {
+                    return;
+                }
+                if matches!(p.kind(), "function_declarator" | "init_declarator" | "variable_declarator")
+                    && p.child_by_field_name("declarator").or_else(|| p.child_by_field_name("name")).map(|c| c.id()) == Some(n.id())
+                {
+                    return;
+                }
+            }
+            value_ids.insert(text(n, bytes).to_string());
+        });
+    }
+    (defs, edges, value_ids.into_iter().collect())
 }
 
 impl Graph {
@@ -762,6 +801,63 @@ impl Graph {
 
     pub fn def_site(&self, name: &str) -> Option<&(String, usize)> {
         self.defs.get(name)
+    }
+
+    /// The reachability roots: `main`, every callback-wired function (used as a value),
+    /// every test function, plus any caller-supplied extras. Test functions are roots so
+    /// test-only helpers aren't reported dead.
+    fn roots(&self, extra: &[String]) -> HashSet<String> {
+        let mut r: HashSet<String> = self.value_referenced.clone();
+        r.insert("main".to_string());
+        for t in &self.tests {
+            r.insert(t.clone());
+        }
+        for e in extra {
+            r.insert(e.clone());
+        }
+        r
+    }
+
+    /// Forward reachability: every function reachable by direct calls from any root.
+    fn reach(&self, roots: &HashSet<String>) -> HashSet<String> {
+        let mut seen: HashSet<String> = roots.clone();
+        let mut q: VecDeque<String> = roots.iter().cloned().collect();
+        while let Some(cur) = q.pop_front() {
+            if let Some(callees) = self.edges.get(&cur) {
+                for next in callees.keys() {
+                    if seen.insert(next.clone()) {
+                        q.push_back(next.clone());
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    /// Source-level DEAD functions: defined but not reachable from any root. This is the
+    /// transitive, entry-point-aware answer `callers` alone cannot give (a function with
+    /// callers can still be dead if all its callers are). NOT linker/`#ifdef`-aware — a
+    /// candidate list, not a proof; pair with `--gc-sections` at the linker.
+    pub fn dead(&self, extra_roots: &[String]) -> (Vec<(String, String, usize)>, usize) {
+        let roots = self.roots(extra_roots);
+        let reachable = self.reach(&roots);
+        let mut dead: Vec<(String, String, usize)> = self
+            .defs
+            .iter()
+            .filter(|(name, _)| !reachable.contains(name.as_str()))
+            .map(|(name, (p, l))| (name.clone(), p.clone(), *l))
+            .collect();
+        dead.sort();
+        (dead, reachable.len())
+    }
+
+    /// Is `name` reachable from an entry point (main / a callback / a test / extra root)?
+    pub fn is_reachable(&self, name: &str, extra_roots: &[String]) -> bool {
+        self.reach(&self.roots(extra_roots)).contains(name)
+    }
+
+    pub fn is_root(&self, name: &str) -> bool {
+        name == "main" || self.value_referenced.contains(name) || self.tests.contains(name)
     }
 
     /// Functions `name` calls, as (callee, path, call-site line).

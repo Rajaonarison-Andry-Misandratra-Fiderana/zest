@@ -301,6 +301,62 @@ fn cap_join(names: &[&str], n: usize) -> String {
     }
 }
 
+// ── dead / reachable (entry-point reachability) ─────────────────────────────
+
+/// `dead` — functions defined but NOT reachable from any entry point (main, a callback
+/// wired as a value, a test, or a `--root`). The transitive, entry-aware answer
+/// `callers` can't give: a function with callers is still dead if all its callers are.
+/// Source-level only — does NOT see `#ifdef`/build features or the linker; a candidate
+/// list to pair with `--gc-sections`, not a proof.
+pub fn run_dead(pairs: &Files, opts: &Opts) -> i32 {
+    let g = query::build_graph(pairs);
+    let (dead, reachable_n) = g.dead(&opts.roots);
+    if opts.count {
+        println!("{}", dead.len());
+        return 0;
+    }
+    eprintln!(
+        "pith dead: source-level unreachable from main/callbacks/tests{} — {} reachable, {} dead. NOT #ifdef/linker-aware (pair with --gc-sections).",
+        if opts.roots.is_empty() { String::new() } else { format!("/{}", opts.roots.join("/")) },
+        reachable_n,
+        dead.len()
+    );
+    if dead.is_empty() {
+        println!("(none)");
+        return 0;
+    }
+    let shown = dead.len().min(opts.budget);
+    for (name, p, l) in dead.iter().take(shown) {
+        if opts.json {
+            println!(r#"{{"symbol":"{}","site":"{}:{}"}}"#, name, p, l);
+        } else {
+            println!("{}:{}: {}", p, l, name);
+        }
+    }
+    if dead.len() > shown {
+        println!("… +{} more (raise --budget)", dead.len() - shown);
+    }
+    0
+}
+
+/// `reachable <fn>` — is the function reachable from an entry point? Exit 0 reachable,
+/// 1 unreachable (source-level dead), 2 not defined.
+pub fn run_reachable(pairs: &Files, name: &str, opts: &Opts) -> i32 {
+    let g = query::build_graph(pairs);
+    if g.def_site(name).is_none() {
+        eprintln!("pith reachable: '{}' is not defined", name);
+        return 2;
+    }
+    if g.is_reachable(name, &opts.roots) {
+        let why = if g.is_root(name) { " (itself a root: main/callback/test)" } else { "" };
+        println!("REACHABLE  {} — reached from an entry point{}", name, why);
+        0
+    } else {
+        println!("UNREACHABLE  {} — source-level dead: no path from main/callbacks/tests", name);
+        1
+    }
+}
+
 // ── history ─────────────────────────────────────────────────────────────────
 
 /// `history <symbol>` — the commits that changed the symbol's own lines (git log -L),

@@ -80,6 +80,7 @@ pub struct Opts {
     pub check: Option<String>,     // apply: command to run; roll back if it fails
     pub dry_run: bool,     // apply: show the change, don't write
     pub use_decl: bool,    // apply: replace the whole definition, not just the body
+    pub roots: Vec<String>, // dead/reachable: extra entry-point roots (--root, repeatable)
 }
 
 impl Default for Opts {
@@ -97,6 +98,7 @@ impl Default for Opts {
             check: None,
             dry_run: false,
             use_decl: false,
+            roots: Vec::new(),
         }
     }
 }

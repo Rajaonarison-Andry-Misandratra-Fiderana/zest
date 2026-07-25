@@ -47,6 +47,8 @@ COMMANDS
     verify cite <path:line> <s>  does that line really contain <s>? (citation check)
     apply  <sym> --body-file F   replace the symbol's body (AST-located), then --check
     history <sym>                commits that changed the symbol's own lines (git -L)
+    dead                         functions unreachable from main/callbacks/tests (source-level)
+    reachable <fn>               is fn reachable from an entry point? (exit 1 if dead)
 
 OPTIONS
     --budget N           max hits emitted (default 60); overflow shown as "+N more"
@@ -62,6 +64,7 @@ OPTIONS
     --check "cmd"        apply: run cmd after the edit; roll back on non-zero exit
     --dry-run            apply: print the change, don't write
     --decl               apply: replace the whole definition, not just the body
+    --root <name>        dead/reachable: extra entry-point root (repeatable)
     -h, --help           this text
 
 CONTRACT
@@ -130,6 +133,12 @@ fn main() {
             }
             "--dry-run" => opts.dry_run = true,
             "--decl" => opts.use_decl = true,
+            "--root" => {
+                i += 1;
+                if let Some(r) = args.get(i) {
+                    opts.roots.push(r.clone());
+                }
+            }
             "-h" | "--help" => {
                 print!("{}", HELP);
                 exit(0);
@@ -146,9 +155,17 @@ fn main() {
     }
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
-    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief") {
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief" | "dead" | "reachable") {
         let pairs = walk::collect_pairs(Path::new("."), &opts);
         let code = match cmd_name.as_str() {
+            "dead" => verbs::run_dead(&pairs, &opts),
+            "reachable" => match positional.first() {
+                Some(sym) => verbs::run_reachable(&pairs, sym, &opts),
+                None => {
+                    eprintln!("pith reachable <function>");
+                    2
+                }
+            },
             "brief" => match positional.first() {
                 Some(sym) => verbs::run_brief(&pairs, sym, &opts),
                 None => {
