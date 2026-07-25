@@ -1,0 +1,85 @@
+//! Tests for the reasoning layer — the DECIDE hints. Pure functions of Facts, so no
+//! pith/rind needed. These pin the fact→action rules that make the board useful.
+
+use magnus::{decide, render, Facts};
+
+fn base() -> Facts {
+    Facts {
+        name: "foo".into(),
+        in_code: true,
+        site: "a.c:1".into(),
+        sig: "void foo(void)".into(),
+        tested: true,
+        blast: 2,
+        ..Default::default()
+    }
+}
+
+fn hints(f: &Facts) -> String {
+    decide(f).join("\n")
+}
+
+#[test]
+fn not_found_anywhere_flags_hallucination() {
+    let f = Facts { name: "ghost".into(), in_code: false, runtime_found: false, ..Default::default() };
+    let h = hints(&f);
+    assert!(h.contains("NOT FOUND"));
+    assert!(h.to_lowercase().contains("hallucinat"));
+    assert_eq!(decide(&f).len(), 1, "nothing else is trustworthy");
+}
+
+#[test]
+fn runtime_failure_leads() {
+    let mut f = base();
+    f.runtime_found = true;
+    f.runtime_state = "FAILED".into();
+    f.runtime_reason = "start limit hit".into();
+    let h = hints(&f);
+    assert!(h.contains("RUNTIME FAILED"));
+    assert!(h.contains("not code") || h.contains("RUNTIME"));
+}
+
+#[test]
+fn high_blast_recommends_apply_check() {
+    let mut f = base();
+    f.blast = 12;
+    assert!(hints(&f).contains("apply"));
+    assert!(hints(&f).contains("--check"));
+}
+
+#[test]
+fn untested_recommends_verify() {
+    let mut f = base();
+    f.tested = false;
+    assert!(hints(&f).to_lowercase().contains("verify"));
+}
+
+#[test]
+fn dispatch_warns_callers_incomplete() {
+    let mut f = base();
+    f.dispatch_sites = 3;
+    let h = hints(&f);
+    assert!(h.contains("callback"));
+    assert!(h.contains("INCOMPLETE") || h.contains("dispatch"));
+}
+
+#[test]
+fn recent_change_points_at_the_commit() {
+    let mut f = base();
+    f.last_change = "abc123 2026-07-25 fix: something".into();
+    assert!(hints(&f).contains("abc123"));
+    assert!(hints(&f).to_lowercase().contains("regression"));
+}
+
+#[test]
+fn board_renders_all_sections() {
+    let mut f = base();
+    f.calls = vec!["bar".into(), "baz".into()];
+    f.callers = vec!["main (m.c:9)".into()];
+    let out = render(&f);
+    assert!(out.contains("MAGNUS · foo"));
+    assert!(out.contains("CODE"));
+    assert!(out.contains("CALLS"));
+    assert!(out.contains("BLAST"));
+    assert!(out.contains("DECIDE"));
+}
