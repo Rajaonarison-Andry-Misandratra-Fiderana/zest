@@ -5,8 +5,3 @@ edition = "2021"
 description = "Decision board for AI agents: aggregates pith + rind into one mind-map + rule-derived DECIDE hints, so the agent connects facts to action in one read."
 
 # Zero dependencies — orchestrates the pith/rind CLIs and renders the board.
-
-[profile.release]
-opt-level = 3
-lto = true
-strip = true
