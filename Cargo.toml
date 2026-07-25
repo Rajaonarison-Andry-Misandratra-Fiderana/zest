@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["pith", "rind", "magnus"]
+
+# One release profile for the whole workspace (members must not declare their own).
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
