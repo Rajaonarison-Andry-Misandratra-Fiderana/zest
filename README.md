@@ -70,6 +70,7 @@ contract, exit codes, recipes, and an agent decision table. Kept in sync with th
 
 | Command | Does |
 |---|---|
+| `pith brief <sym>` | **one-call dossier** — sig+doc, calls, callers, blast radius, test coverage. Decide in one look, not five queries |
 | `pith verify exists <sym>` | is the symbol really defined? (catch a hallucinated symbol) — exit 1 if not |
 | `pith verify calls <a> <b>` | does `a` directly call `b`? |
 | `pith verify writes <sym>` | is the symbol ever mutated? |

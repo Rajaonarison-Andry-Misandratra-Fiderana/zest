@@ -215,6 +215,92 @@ pub fn run_apply(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     0
 }
 
+// ── brief ───────────────────────────────────────────────────────────────────
+
+/// `brief <sym>` — the whole decision-relevant picture of a symbol in ONE call:
+/// signature + doc, what it calls, who calls it (with sites), blast radius + test
+/// coverage. Replaces the sig+calls+callers+impact round-trips an agent would
+/// otherwise chain — so it decides in one look instead of five.
+pub fn run_brief(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
+    // Signature + doc, reusing the sig engine (gated + fast).
+    let sig_prep = query::prepare(Cmd::Sig(sym.to_string()));
+    let mut sig_hit: Option<pith_hit> = None;
+    for (label, src, lang) in pairs {
+        for h in query::search_file(label, src, *lang, &sig_prep, opts) {
+            if h.rank == 0 {
+                sig_hit = Some((h.path.clone(), h.line, h.text.clone(), h.extra.clone()));
+                break;
+            }
+            sig_hit.get_or_insert((h.path.clone(), h.line, h.text.clone(), h.extra.clone()));
+        }
+        if sig_hit.as_ref().map(|s| s.3.is_some()).unwrap_or(false) {
+            break;
+        }
+    }
+
+    let g = query::build_graph(pairs);
+    let callees = g.callees(sym);
+    let callers = g.callers(sym);
+    let (impact, covered) = g.impact(sym);
+
+    if sig_hit.is_none() && callers.is_empty() && callees.is_empty() && g.def_site(sym).is_none() {
+        eprintln!("pith brief: '{}' not found (no definition, no calls)", sym);
+        return 1;
+    }
+
+    if opts.json {
+        let list = |v: &[(String, String, usize)]| -> String {
+            v.iter().map(|(n, p, l)| format!(r#"{{"name":"{}","at":"{}:{}"}}"#, n, p, l)).collect::<Vec<_>>().join(",")
+        };
+        let (sp, sl, st) = sig_hit.as_ref().map(|s| (s.0.clone(), s.1, s.2.clone())).unwrap_or_default();
+        println!(
+            r#"{{"symbol":"{}","site":"{}:{}","sig":"{}","calls":[{}],"callers":[{}],"impact":{},"depth":{},"tested":{}}}"#,
+            sym, sp, sl, st.replace('"', "'"),
+            callees.iter().map(|(n, _, _)| format!("\"{}\"", n)).collect::<Vec<_>>().join(","),
+            list(&callers),
+            impact.len(), impact.iter().map(|(_, d)| *d).max().unwrap_or(0), covered,
+        );
+        return 0;
+    }
+
+    // text: dense dossier
+    let head = sig_hit.as_ref().map(|s| format!("{}:{}", s.0, s.1)).or_else(|| g.def_site(sym).map(|(p, l)| format!("{}:{}", p, l))).unwrap_or_default();
+    println!("{}  ({})", sym, head);
+    if let Some((_, _, text, doc)) = &sig_hit {
+        println!("  sig     {}{}", text, doc.as_ref().map(|d| format!("   — {}", d)).unwrap_or_default());
+    }
+    if !callees.is_empty() {
+        let names: Vec<&str> = callees.iter().map(|(n, _, _)| n.as_str()).collect();
+        println!("  calls   {}", cap_join(&names, 20));
+    }
+    if callers.is_empty() {
+        println!("  callers (none direct)");
+    } else {
+        let shown: Vec<String> = callers.iter().take(12).map(|(n, p, l)| format!("{} ({}:{})", n, p, l)).collect();
+        println!("  callers({}) {}", callers.len(), shown.join(", "));
+        if callers.len() > 12 {
+            println!("          … +{} more", callers.len() - 12);
+        }
+    }
+    println!(
+        "  impact  {} reach it (depth {}) · {}",
+        impact.len(),
+        impact.iter().map(|(_, d)| *d).max().unwrap_or(0),
+        if covered { "covered by a test" } else { "NO covering test" }
+    );
+    0
+}
+
+type pith_hit = (String, usize, String, Option<String>);
+
+fn cap_join(names: &[&str], n: usize) -> String {
+    if names.len() > n {
+        format!("{}, … +{} more", names[..n].join(", "), names.len() - n)
+    } else {
+        names.join(", ")
+    }
+}
+
 // ── history ─────────────────────────────────────────────────────────────────
 
 /// `history <symbol>` — the commits that changed the symbol's own lines (git log -L),

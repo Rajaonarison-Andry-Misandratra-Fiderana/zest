@@ -96,6 +96,19 @@ fn apply_refuses_unknown_symbol() {
 }
 
 #[test]
+fn brief_gives_one_shot_dossier() {
+    let d = repo("brief");
+    let out = run(&d, &["brief", "add"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("add"), "names the symbol");
+    assert!(s.contains("sig"), "has a signature line");
+    // main() calls add() → add's caller is main
+    assert!(s.contains("callers") && s.contains("main"), "lists callers: {}", s);
+    assert!(s.contains("impact"), "has blast radius");
+}
+
+#[test]
 fn history_lists_commits() {
     let d = repo("hist");
     let out = run(&d, &["history", "add"]);

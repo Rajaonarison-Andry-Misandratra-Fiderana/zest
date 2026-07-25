@@ -39,6 +39,8 @@ COMMANDS
     grep   <pattern>     literal substring fallback, same output contract
 
   SUBSTRATE VERBS (deterministic ground-truth, for agents)
+    brief  <sym>                 ONE-CALL dossier: sig+doc, calls, callers, blast radius
+                                 + test coverage — decide in one look, not five queries
     verify exists <sym>          is the symbol defined? (catch a hallucinated symbol)
     verify calls <a> <b>         does a directly call b?
     verify writes <sym>          is the symbol ever mutated?
@@ -144,9 +146,16 @@ fn main() {
     }
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
-    if matches!(cmd_name.as_str(), "verify" | "apply" | "history") {
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief") {
         let pairs = walk::collect_pairs(Path::new("."), &opts);
         let code = match cmd_name.as_str() {
+            "brief" => match positional.first() {
+                Some(sym) => verbs::run_brief(&pairs, sym, &opts),
+                None => {
+                    eprintln!("pith brief <symbol>");
+                    2
+                }
+            },
             "verify" => verbs::run_verify(&pairs, &positional, &opts),
             "apply" => match positional.first() {
                 Some(sym) => verbs::run_apply(&pairs, sym, &opts),

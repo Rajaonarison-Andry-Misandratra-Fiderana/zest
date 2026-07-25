@@ -320,6 +320,21 @@ contextualise its work — no LLM in any of them. The loop:
 find (locate) → verify (prove) → apply (land) → compiler (validate) → history (context)
 ```
 
+### `pith brief <sym>`  — decide in one look
+The whole decision-relevant picture of a symbol in **one call**: signature + doc,
+what it calls, who calls it (with sites), blast radius, and test coverage. Replaces
+the `sig` + `calls` + `callers` + `impact` round-trips an agent would otherwise chain —
+so it stops analysing and decides. `--json` for a structured dossier.
+
+```
+pith brief ws_collapse
+ws_collapse  (src/lemon.c:1657)
+  sig     static void ws_collapse(Monitor *m)   — Enforce the incremental-workspace invariant…
+  calls   arrange, printstatus, ws_active_slot, ws_delete, ws_highest_occupied, ws_slot_occupied
+  callers(3) overview_collapse_if_empty (taskview.h:1596), unmapnotify (client.h:316), maxws_restore (…)
+  impact  9 reach it (depth 4) · NO covering test
+```
+
 ### `pith verify <check> …`
 Prove-or-reject a factual claim against the code. Exit `0` CONFIRMED, `1` REFUTED,
 `2` usage. Print (or `--json`) the verdict + evidence `path:line`.

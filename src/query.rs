@@ -755,4 +755,28 @@ impl Graph {
     pub fn def_site(&self, name: &str) -> Option<&(String, usize)> {
         self.defs.get(name)
     }
+
+    /// Functions `name` calls, as (callee, path, call-site line).
+    pub fn callees(&self, name: &str) -> Vec<(String, String, usize)> {
+        let mut v: Vec<_> = self
+            .edges
+            .get(name)
+            .map(|m| m.iter().map(|(k, (p, l))| (k.clone(), p.clone(), *l)).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// Functions that call `name` directly, as (caller, path, call-site line).
+    pub fn callers(&self, name: &str) -> Vec<(String, String, usize)> {
+        let mut v: Vec<_> = match self.redges.get(name) {
+            Some(set) => set
+                .iter()
+                .filter_map(|c| self.edges.get(c).and_then(|m| m.get(name)).map(|(p, l)| (c.clone(), p.clone(), *l)))
+                .collect(),
+            None => Vec::new(),
+        };
+        v.sort();
+        v
+    }
 }
