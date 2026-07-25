@@ -1,0 +1,790 @@
+//! The AST search engine — language-parametric. Every matcher takes a `Lang` and
+//! consults it for the node-kind decisions that differ between grammars; the queries
+//! themselves come from the language pack. Captures are compared in Rust (no text
+//! predicates), so matching is exact.
+//!
+//! Performance: each command's query is compiled ONCE per language up front
+//! (`prepare`), and every worker thread reuses a parser per language (thread-local).
+//! `grep` skips parsing entirely.
+
+use crate::lang::Lang;
+use crate::model::{Hit, Kind, Opts};
+use rayon::prelude::*;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use tree_sitter::{Node, Parser, Query, QueryCursor, Tree};
+
+/// What the user asked pith to find.
+#[derive(Clone)]
+pub enum Cmd {
+    Defs(String),
+    Sig(String),
+    Refs(String),
+    Callers(String),
+    Calls(String),
+    Writes(String),
+    Members(String),
+    Show(String),
+    Bundle(Vec<String>),
+    Dispatch(String),
+    Grep(String),
+}
+
+impl Cmd {
+    /// The query source for this command in a given language (None = no AST needed).
+    fn query_src(&self, lang: Lang) -> Option<&'static str> {
+        Some(match self {
+            Cmd::Defs(_) | Cmd::Sig(_) | Cmd::Show(_) | Cmd::Bundle(_) => lang.defs_q(),
+            Cmd::Refs(_) | Cmd::Dispatch(_) => lang.refs_q(),
+            Cmd::Callers(_) | Cmd::Calls(_) => lang.calls_q(),
+            Cmd::Writes(_) => lang.writes_q(),
+            Cmd::Members(_) => lang.members_q(),
+            Cmd::Grep(_) => return None,
+        })
+    }
+}
+
+thread_local! {
+    /// One parser per (thread, language). Reused across every file the thread handles.
+    static PARSERS: RefCell<HashMap<Lang, Parser>> = RefCell::new(HashMap::new());
+}
+
+fn parse_with(lang: Lang, src: &str) -> Option<Tree> {
+    PARSERS.with(|m| {
+        let mut m = m.borrow_mut();
+        let p = m.entry(lang).or_insert_with(|| {
+            let mut p = Parser::new();
+            p.set_language(&lang.ts_language()).expect("load grammar");
+            p
+        });
+        p.parse(src, None)
+    })
+}
+
+/// A command with its query compiled once per language. Shared by reference across
+/// the worker pool.
+pub struct Prepared {
+    pub cmd: Cmd,
+    queries: HashMap<Lang, Query>,
+}
+
+/// Compile the command's query for every language up front.
+pub fn prepare(cmd: Cmd) -> Prepared {
+    prepare_for(cmd, &Lang::ALL)
+}
+
+/// Compile only for the languages actually present — avoids paying the (non-trivial)
+/// TypeScript/PHP grammar query-compile cost on a single-language repo.
+pub fn prepare_for(cmd: Cmd, langs: &[Lang]) -> Prepared {
+    let mut queries = HashMap::new();
+    for &lang in langs {
+        if let Some(src) = cmd.query_src(lang) {
+            if let Ok(q) = Query::new(&lang.ts_language(), src) {
+                queries.insert(lang, q);
+            }
+        }
+    }
+    Prepared { cmd, queries }
+}
+
+/// Search one already-read file (its `lang` decided from the path).
+pub fn search_file(path: &str, src: &str, lang: Lang, prep: &Prepared, opts: &Opts) -> Vec<Hit> {
+    let mut hits = Vec::new();
+
+    if let Cmd::Grep(pat) = &prep.cmd {
+        grep(src.as_bytes(), path, pat, &mut hits);
+        return hits;
+    }
+
+    // Substring pre-gate: an AST match for a named symbol requires that symbol to
+    // appear LITERALLY in the source (identifiers aren't split). If the file doesn't
+    // even contain the name's leaf token, no match is possible — skip the parse. This
+    // is the dominant speedup on a symbol query (parse 2 files, not 300).
+    if !cmd_gate(&prep.cmd, src) {
+        return hits;
+    }
+
+    let tree = match parse_with(lang, src) {
+        Some(t) => t,
+        None => return hits,
+    };
+    let root = tree.root_node();
+    let bytes = src.as_bytes();
+    let q = match prep.queries.get(&lang) {
+        Some(q) => q,
+        None => return hits,
+    };
+
+    match &prep.cmd {
+        Cmd::Defs(name) => defs(q, lang, root, bytes, path, name, &mut hits, false),
+        Cmd::Sig(name) => defs(q, lang, root, bytes, path, name, &mut hits, true),
+        Cmd::Refs(name) => refs(q, lang, root, bytes, path, name, &mut hits),
+        Cmd::Callers(name) => calls(q, lang, root, bytes, path, name, opts, true, &mut hits),
+        Cmd::Calls(name) => calls(q, lang, root, bytes, path, name, opts, false, &mut hits),
+        Cmd::Writes(name) => writes(q, lang, root, bytes, path, name, &mut hits),
+        Cmd::Members(name) => members(q, lang, root, bytes, path, name, &mut hits),
+        Cmd::Show(name) => show(q, lang, root, bytes, path, name, &mut hits),
+        Cmd::Bundle(names) => {
+            for name in names {
+                show(q, lang, root, bytes, path, name, &mut hits);
+            }
+        }
+        Cmd::Dispatch(name) => dispatch(q, lang, root, bytes, path, name, &mut hits),
+        Cmd::Grep(_) => unreachable!(),
+    }
+    hits
+}
+
+// ── helpers ────────────────────────────────────────────────────────────────
+
+fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {
+    n.utf8_text(src).unwrap_or("")
+}
+
+/// The trailing identifier token of a (possibly dotted/arrow) name: `g.field` → `field`,
+/// `$this->last` → `last`, `foo` → `foo`. Any AST match for the name must contain this
+/// token literally, so it's a safe superset gate.
+fn leaf_token(name: &str) -> &str {
+    match name.rfind(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        Some(i) => &name[i + 1..],
+        None => name,
+    }
+}
+
+/// Would this command possibly match `src`? A named-symbol command can only match if the
+/// symbol's leaf token appears in the source text. Returns true (parse) when unsure.
+fn cmd_gate(cmd: &Cmd, src: &str) -> bool {
+    let hit = |n: &str| {
+        let leaf = leaf_token(n);
+        leaf.is_empty() || src.contains(leaf)
+    };
+    match cmd {
+        Cmd::Bundle(names) => names.iter().any(|n| hit(n)),
+        Cmd::Defs(n) | Cmd::Sig(n) | Cmd::Refs(n) | Cmd::Callers(n) | Cmd::Calls(n)
+        | Cmd::Writes(n) | Cmd::Members(n) | Cmd::Show(n) | Cmd::Dispatch(n) => hit(n),
+        Cmd::Grep(_) => true,
+    }
+}
+
+fn strip_ws(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn line_of(n: Node, src: &[u8]) -> (usize, usize, String) {
+    let sp = n.start_position();
+    (sp.row + 1, sp.column + 1, src_line(src, sp.row))
+}
+
+fn src_line(src: &[u8], row: usize) -> String {
+    let s = std::str::from_utf8(src).unwrap_or("");
+    let t = s.lines().nth(row).unwrap_or("").trim();
+    if t.len() > 240 {
+        format!("{}…", &t[..t.char_indices().nth(240).map(|(i, _)| i).unwrap_or(t.len())])
+    } else {
+        t.to_string()
+    }
+}
+
+fn run_q<'a>(query: &'a Query, root: Node<'a>, src: &'a [u8], mut f: impl FnMut(&tree_sitter::QueryMatch, &Query)) {
+    let mut cur = QueryCursor::new();
+    for m in cur.matches(query, root, src) {
+        f(&m, query);
+    }
+}
+
+fn cap<'a>(m: &tree_sitter::QueryMatch<'a, 'a>, q: &Query, name: &str) -> Option<Node<'a>> {
+    let idx = q.capture_index_for_name(name)?;
+    m.captures.iter().find(|c| c.index == idx).map(|c| c.node)
+}
+
+/// The leaf identifier a node names or writes, descending through declarators/wrappers
+/// and resolving member access to its field. Language decides what is a leaf, a member
+/// access, and a wrapper.
+fn base_ident<'a>(mut n: Node<'a>, src: &'a [u8], lang: Lang) -> Option<(Node<'a>, String)> {
+    loop {
+        let k = n.kind();
+        if lang.is_leaf(k) {
+            return Some((n, text(n, src).to_string()));
+        }
+        if let Some(f) = lang.member_field(n) {
+            return Some((f, text(f, src).to_string()));
+        }
+        if lang.is_wrapper(k) {
+            n = n
+                .child_by_field_name("declarator")
+                .or_else(|| n.child_by_field_name("name"))
+                .or_else(|| n.child_by_field_name("argument"))
+                .or_else(|| n.child_by_field_name("value"))
+                .or_else(|| n.named_child(0))?;
+        } else {
+            return None;
+        }
+    }
+}
+
+/// Name of the nearest enclosing named function/method of `n` (for `callers`). Handles
+/// anonymous functions assigned to a variable (`const F = () => {}`).
+fn enclosing_fn(n: Node, src: &[u8], lang: Lang) -> Option<String> {
+    let mut cur = n.parent();
+    while let Some(p) = cur {
+        if lang.is_def_kind(p.kind()) {
+            if let Some(nm) = p.child_by_field_name("name").or_else(|| p.child_by_field_name("declarator")) {
+                if let Some((_, s)) = base_ident(nm, src, lang) {
+                    return Some(s);
+                }
+            }
+            if matches!(p.kind(), "arrow_function" | "function_expression") {
+                if let Some(vd) = p.parent().filter(|q| q.kind() == "variable_declarator") {
+                    if let Some(nm) = vd.child_by_field_name("name") {
+                        if let Some((_, s)) = base_ident(nm, src, lang) {
+                            return Some(s);
+                        }
+                    }
+                }
+            }
+        }
+        cur = p.parent();
+    }
+    None
+}
+
+// ── commands ───────────────────────────────────────────────────────────────
+
+fn defs(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>, sig: bool) {
+    let kind = if sig { Kind::Sig } else { Kind::Def };
+    run_q(q, root, src, |m, query| {
+        let decl = match cap(m, query, "decl") {
+            Some(n) => n,
+            None => return,
+        };
+        let (_, got) = match base_ident(decl, src, lang) {
+            Some(v) => v,
+            None => return,
+        };
+        if got != name {
+            return;
+        }
+        let hit_cap = m
+            .captures
+            .iter()
+            .find(|c| query.capture_names()[c.index as usize] != "decl");
+        let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+        let is_proto = hit_cap
+            .map(|c| query.capture_names()[c.index as usize] == "proto")
+            .unwrap_or(false);
+        let rank = if is_proto { 1 } else { 0 };
+        if sig {
+            emit_sig(path, outer, src, rank, hits);
+        } else {
+            let (line, col, t) = line_of(outer, src);
+            hits.push(Hit { path: path.into(), line, col, kind, text: t, extra: None, rank });
+        }
+    });
+}
+
+fn emit_sig(path: &str, node: Node, src: &[u8], rank: u8, hits: &mut Vec<Hit>) {
+    let start = node.start_byte();
+    let end = node
+        .child_by_field_name("body")
+        .map(|b| b.start_byte())
+        .unwrap_or_else(|| node.end_byte());
+    let raw = std::str::from_utf8(&src[start..end.max(start)]).unwrap_or("");
+    let mut sig_txt: String = raw.trim().replace('\n', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    if sig_txt.len() > 240 {
+        sig_txt.truncate(240);
+        sig_txt.push('…');
+    }
+    let mut doc = None;
+    if let Some(prev) = node.prev_sibling() {
+        if prev.kind() == "comment" && node.start_position().row.saturating_sub(prev.end_position().row) <= 1 {
+            let c = text(prev, src).trim().replace('\n', " ");
+            doc = Some(if c.len() > 200 { format!("{}…", &c[..200]) } else { c });
+        }
+    }
+    let sp = node.start_position();
+    hits.push(Hit {
+        path: path.into(),
+        line: sp.row + 1,
+        col: sp.column + 1,
+        kind: Kind::Sig,
+        text: sig_txt,
+        extra: doc,
+        rank,
+    });
+}
+
+fn refs(q: &Query, _lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
+        if let Some(n) = cap(m, query, "id") {
+            if text(n, src) == name {
+                let (line, col, t) = line_of(n, src);
+                hits.push(Hit::new(path, line, col, Kind::Ref, t));
+            }
+        }
+    });
+}
+
+fn calls(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, opts: &Opts, caller_mode: bool, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
+        let fnode = match cap(m, query, "fn") {
+            Some(n) => n,
+            None => return,
+        };
+        let target = if lang.is_leaf(fnode.kind()) {
+            text(fnode, src).to_string()
+        } else if let Some(f) = lang.member_field(fnode) {
+            text(f, src).to_string()
+        } else {
+            return;
+        };
+        if target != name {
+            return;
+        }
+        if let Some(sub) = &opts.arg {
+            let args = cap(m, query, "args").map(|a| text(a, src)).unwrap_or("");
+            if !args.contains(sub.as_str()) {
+                return;
+            }
+        }
+        let call = cap(m, query, "call").unwrap_or(fnode);
+        let (line, col, t) = line_of(call, src);
+        let extra = if caller_mode { enclosing_fn(call, src, lang).map(|f| format!("in {}()", f)) } else { None };
+        let kind = if caller_mode { Kind::Caller } else { Kind::Call };
+        hits.push(Hit { extra, ..Hit::new(path, line, col, kind, t) });
+    });
+}
+
+fn writes(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
+        let lhs = match cap(m, query, "lhs") {
+            Some(n) => n,
+            None => return,
+        };
+        // Match the leaf written symbol OR the full access path as typed
+        // (`g.field`, `$this->x`, `c->animation.action`), whitespace-insensitive.
+        let leaf = base_ident(lhs, src, lang).map(|(_, s)| s);
+        let full = strip_ws(text(lhs, src));
+        let want = strip_ws(name);
+        if leaf.as_deref() != Some(name) && full != want {
+            return;
+        }
+        let w = cap(m, query, "w").unwrap_or(lhs);
+        let (line, col, t) = line_of(w, src);
+        hits.push(Hit::new(path, line, col, Kind::Write, t));
+    });
+}
+
+fn members(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
+        let nn = match cap(m, query, "n") {
+            Some(n) => n,
+            None => return,
+        };
+        if text(nn, src) != name {
+            return;
+        }
+        let body = match cap(m, query, "body") {
+            Some(b) => b,
+            None => return,
+        };
+        let mut c = body.walk();
+        for child in body.named_children(&mut c) {
+            if lang.is_member_child(child.kind()) {
+                let (line, col, t) = line_of(child, src);
+                hits.push(Hit::new(path, line, col, Kind::Def, t));
+            }
+        }
+    });
+}
+
+fn show(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
+        let decl = match cap(m, query, "decl") {
+            Some(n) => n,
+            None => return,
+        };
+        let (_, got) = match base_ident(decl, src, lang) {
+            Some(v) => v,
+            None => return,
+        };
+        if got != name {
+            return;
+        }
+        let hit_cap = m
+            .captures
+            .iter()
+            .find(|c| query.capture_names()[c.index as usize] != "decl");
+        let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+        let is_proto = hit_cap
+            .map(|c| query.capture_names()[c.index as usize] == "proto")
+            .unwrap_or(false);
+        let block = line_numbered(outer, src);
+        let sp = outer.start_position();
+        hits.push(Hit {
+            path: path.into(),
+            line: sp.row + 1,
+            col: sp.column + 1,
+            kind: Kind::Show,
+            text: block,
+            extra: None,
+            rank: if is_proto { 1 } else { 0 },
+        });
+    });
+}
+
+fn line_numbered(node: Node, src: &[u8]) -> String {
+    const MAX: usize = 400;
+    let s = std::str::from_utf8(src).unwrap_or("");
+    let start = node.start_position().row;
+    let end = node.end_position().row;
+    let mut out = String::new();
+    let mut n = 0;
+    for row in start..=end {
+        if n >= MAX {
+            out.push_str(&format!("… +{} more lines (body truncated)\n", end - start + 1 - MAX));
+            break;
+        }
+        out.push_str(&format!("{}\t{}\n", row + 1, s.lines().nth(row).unwrap_or("")));
+        n += 1;
+    }
+    out
+}
+
+fn dispatch(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
+    run_q(q, root, src, |m, query| {
+        let n = match cap(m, query, "id") {
+            Some(n) => n,
+            None => return,
+        };
+        if !lang.is_leaf(n.kind()) || text(n, src) != name {
+            return;
+        }
+        // Reject F where it is CALLED (direct call), or is the definition's own name.
+        if lang.is_callee(n) {
+            return;
+        }
+        if let Some(p) = n.parent() {
+            if lang.is_def_kind(p.kind()) && p.child_by_field_name("name").map(|c| c.id()) == Some(n.id()) {
+                return;
+            }
+            if matches!(p.kind(), "function_declarator" | "init_declarator" | "variable_declarator")
+                && p.child_by_field_name("declarator").or_else(|| p.child_by_field_name("name")).map(|c| c.id()) == Some(n.id())
+            {
+                return;
+            }
+        }
+        let (line, col, t) = line_of(n, src);
+        // Designated/keyed initializer → surface the field being wired.
+        let extra = n
+            .parent()
+            .filter(|p| matches!(p.kind(), "initializer_pair" | "pair"))
+            .and_then(|p| p.child_by_field_name("designator").or_else(|| p.child_by_field_name("key")))
+            .map(|d| format!("wires {}", text(d, src).trim()));
+        hits.push(Hit { extra, ..Hit::new(path, line, col, Kind::Dispatch, t) });
+    });
+}
+
+fn grep(src: &[u8], path: &str, pat: &str, hits: &mut Vec<Hit>) {
+    let s = std::str::from_utf8(src).unwrap_or("");
+    for (i, raw) in s.lines().enumerate() {
+        if let Some(col) = raw.find(pat) {
+            hits.push(Hit::new(path, i + 1, col + 1, Kind::Grep, src_line(src, i)));
+        }
+    }
+}
+
+// ── symbol location (shared by verify / apply / history) ────────────────────
+
+/// Where a symbol is defined, with the byte ranges needed to edit it safely.
+pub struct DefLoc {
+    pub path: String,
+    pub start_byte: usize,
+    pub end_byte: usize,             // the whole definition node
+    pub body: Option<(usize, usize)>, // the body node span (`{ … }`), if any
+    pub start_line: usize,
+    pub end_line: usize,
+    pub is_proto: bool,
+}
+
+/// Every definition site of `name` across the given files, with exact byte + line
+/// ranges. The ground-truth locator: `verify` uses it to confirm a symbol exists,
+/// `apply` to splice a new body, `history` to git-log the symbol's lines.
+pub fn locate_symbol(files: &[(String, String, Lang)], name: &str) -> Vec<DefLoc> {
+    let mut defs_qs: HashMap<Lang, Query> = HashMap::new();
+    for &lang in &Lang::ALL {
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.defs_q()) {
+            defs_qs.insert(lang, q);
+        }
+    }
+    let leaf = leaf_token(name);
+    let mut out = Vec::new();
+    for (label, src, lang) in files {
+        // Same substring pre-gate as search: a definition of `name` must contain its
+        // leaf token literally — skip the parse otherwise.
+        if !leaf.is_empty() && !src.contains(leaf) {
+            continue;
+        }
+        let bytes = src.as_bytes();
+        let dq = match defs_qs.get(lang) {
+            Some(q) => q,
+            None => continue,
+        };
+        let tree = match parse_with(*lang, src) {
+            Some(t) => t,
+            None => continue,
+        };
+        run_q(dq, tree.root_node(), bytes, |m, query| {
+            let decl = match cap(m, query, "decl") {
+                Some(n) => n,
+                None => return,
+            };
+            let got = match base_ident(decl, bytes, *lang) {
+                Some((_, s)) => s,
+                None => return,
+            };
+            if got != name {
+                return;
+            }
+            let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
+            let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+            let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
+            let body = outer.child_by_field_name("body").map(|b| (b.start_byte(), b.end_byte()));
+            out.push(DefLoc {
+                path: label.clone(),
+                start_byte: outer.start_byte(),
+                end_byte: outer.end_byte(),
+                body,
+                start_line: outer.start_position().row + 1,
+                end_line: outer.end_position().row + 1,
+                is_proto,
+            });
+        });
+    }
+    // Real definitions before prototypes.
+    out.sort_by_key(|d| d.is_proto);
+    out
+}
+
+/// Does `caller` contain a direct call to `callee`, and where? (for `verify calls`).
+pub fn verify_call(files: &[(String, String, Lang)], caller: &str, callee: &str) -> Option<(String, usize)> {
+    let g = build_graph(files);
+    g.edges.get(caller).and_then(|m| m.get(callee)).cloned()
+}
+
+// ── call graph (transitive: `path` and `impact`) ────────────────────────────
+
+/// A whole-project direct-call graph. Edges are function→function (a direct call
+/// attributed to its enclosing function). Built per-file with each file's language.
+#[derive(Default)]
+pub struct Graph {
+    edges: HashMap<String, HashMap<String, (String, usize)>>,
+    redges: HashMap<String, HashSet<String>>,
+    pub defs: HashMap<String, (String, usize)>,
+    tests: HashSet<String>,
+}
+
+fn is_test_context(label: &str, fname: &str) -> bool {
+    label.contains("/test") || label.contains("test/") || label.contains("_test.") || label.contains(".test.") || label.contains(".spec.")
+        || fname.starts_with("test_") || fname.starts_with("Test")
+}
+
+/// Build the call graph from `(label, source, lang)` tuples. Files are parsed in
+/// parallel (the expensive part); the cheap merge is sequential IN FILE ORDER, so the
+/// result is deterministic (first-definition / first-call-site wins, same as before).
+pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
+    // Compile defs+calls only for the languages actually present.
+    let mut present: Vec<Lang> = files.iter().map(|(_, _, l)| *l).collect();
+    present.sort_by_key(|l| *l as u8);
+    present.dedup();
+    let mut defs_qs: HashMap<Lang, Query> = HashMap::new();
+    let mut calls_qs: HashMap<Lang, Query> = HashMap::new();
+    for &lang in &present {
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.defs_q()) {
+            defs_qs.insert(lang, q);
+        }
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.calls_q()) {
+            calls_qs.insert(lang, q);
+        }
+    }
+
+    // Per file → its cache Entry (defs + edges), parsed concurrently — OR reused from
+    // the content-hash cache when the file is unchanged (the ultra-fast repeat path).
+    let cached = crate::cache::load();
+    let partials: Vec<(String, u64, crate::cache::Entry)> = files
+        .par_iter()
+        .map(|(label, src, lang)| {
+            let h = crate::cache::content_hash(src);
+            let entry = match cached.get(&h) {
+                Some(e) => e.clone(),
+                None => extract_file(src, *lang, defs_qs.get(lang), calls_qs.get(lang)),
+            };
+            (label.clone(), h, entry)
+        })
+        .collect();
+
+    // Rebuild + persist the cache from exactly this run's files (prunes stale entries).
+    let mut fresh = HashMap::new();
+    for (_, h, e) in &partials {
+        fresh.entry(*h).or_insert_with(|| e.clone());
+    }
+    crate::cache::save(&fresh);
+
+    // Deterministic sequential merge (files order preserved by collect()). is_test is
+    // applied here from the LABEL (path), not cached.
+    let mut g = Graph::default();
+    for (label, _h, (defs, edges)) in partials {
+        for (name, line) in defs {
+            g.defs.entry(name.clone()).or_insert((label.clone(), line));
+            if is_test_context(&label, &name) {
+                g.tests.insert(name);
+            }
+        }
+        for (caller, callee, line) in edges {
+            g.edges.entry(caller.clone()).or_default().entry(callee.clone()).or_insert((label.clone(), line));
+            g.redges.entry(callee).or_default().insert(caller);
+        }
+    }
+    g
+}
+
+/// Parse one file and extract its (defs, edges) — the cacheable, path-independent unit.
+/// Calls are attributed to their enclosing function by byte-range containment (O(calls
+/// × funcs), no parent-walk), so one huge file can't dominate.
+fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&Query>) -> crate::cache::Entry {
+    let bytes = src.as_bytes();
+    let mut defs = Vec::new();
+    let mut edges = Vec::new();
+    let tree = match parse_with(lang, src) {
+        Some(t) => t,
+        None => return (defs, edges),
+    };
+    let root = tree.root_node();
+    let mut funcs: Vec<(usize, usize, String)> = Vec::new();
+    if let Some(dq) = defs_q {
+        run_q(dq, root, bytes, |m, query| {
+            let fn_node = match m.captures.iter().find(|c| query.capture_names()[c.index as usize] == "fn").map(|c| c.node) {
+                Some(n) => n,
+                None => return,
+            };
+            if let Some(decl) = cap(m, query, "decl") {
+                if let Some((_, name)) = base_ident(decl, bytes, lang) {
+                    defs.push((name.clone(), decl.start_position().row + 1));
+                    funcs.push((fn_node.start_byte(), fn_node.end_byte(), name));
+                }
+            }
+        });
+    }
+    if let Some(cq) = calls_q {
+        run_q(cq, root, bytes, |m, query| {
+            let fnode = match cap(m, query, "fn") {
+                Some(n) => n,
+                None => return,
+            };
+            let callee = if lang.is_leaf(fnode.kind()) {
+                text(fnode, bytes).to_string()
+            } else if let Some(f) = lang.member_field(fnode) {
+                text(f, bytes).to_string()
+            } else {
+                return;
+            };
+            let call = cap(m, query, "call").unwrap_or(fnode);
+            let co = call.start_byte();
+            if let Some((_, _, caller)) = funcs.iter().filter(|(s, e, _)| *s <= co && co < *e).max_by_key(|(s, _, _)| *s) {
+                edges.push((caller.clone(), callee, call.start_position().row + 1));
+            }
+        });
+    }
+    (defs, edges)
+}
+
+impl Graph {
+    pub fn path(&self, a: &str, b: &str) -> Option<Vec<(String, Option<(String, usize)>)>> {
+        if a == b {
+            return Some(vec![(a.to_string(), None)]);
+        }
+        let mut prev: HashMap<&str, &str> = HashMap::new();
+        let mut q = VecDeque::new();
+        q.push_back(a);
+        prev.insert(a, a);
+        while let Some(cur) = q.pop_front() {
+            if let Some(callees) = self.edges.get(cur) {
+                for next in callees.keys() {
+                    if !prev.contains_key(next.as_str()) {
+                        prev.insert(next, cur);
+                        if next == b {
+                            return Some(self.reconstruct(a, b, &prev));
+                        }
+                        q.push_back(next);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn reconstruct(&self, a: &str, b: &str, prev: &HashMap<&str, &str>) -> Vec<(String, Option<(String, usize)>)> {
+        let mut names = vec![b];
+        let mut cur = b;
+        while cur != a {
+            cur = prev[cur];
+            names.push(cur);
+        }
+        names.reverse();
+        let mut out = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let site = if i == 0 { None } else { self.edges.get(names[i - 1]).and_then(|m| m.get(*name)).cloned() };
+            out.push((name.to_string(), site));
+        }
+        out
+    }
+
+    pub fn impact(&self, f: &str) -> (Vec<(String, usize)>, bool) {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut q = VecDeque::new();
+        seen.insert(f, 0);
+        q.push_back(f);
+        while let Some(cur) = q.pop_front() {
+            let d = seen[cur];
+            if let Some(callers) = self.redges.get(cur) {
+                for c in callers {
+                    if !seen.contains_key(c.as_str()) {
+                        seen.insert(c, d + 1);
+                        q.push_back(c);
+                    }
+                }
+            }
+        }
+        let covered = seen.keys().any(|k| self.tests.contains(*k));
+        let mut out: Vec<(String, usize)> = seen.into_iter().filter(|(_, d)| *d > 0).map(|(k, d)| (k.to_string(), d)).collect();
+        out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        (out, covered)
+    }
+
+    pub fn def_site(&self, name: &str) -> Option<&(String, usize)> {
+        self.defs.get(name)
+    }
+
+    /// Functions `name` calls, as (callee, path, call-site line).
+    pub fn callees(&self, name: &str) -> Vec<(String, String, usize)> {
+        let mut v: Vec<_> = self
+            .edges
+            .get(name)
+            .map(|m| m.iter().map(|(k, (p, l))| (k.clone(), p.clone(), *l)).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// Functions that call `name` directly, as (caller, path, call-site line).
+    pub fn callers(&self, name: &str) -> Vec<(String, String, usize)> {
+        let mut v: Vec<_> = match self.redges.get(name) {
+            Some(set) => set
+                .iter()
+                .filter_map(|c| self.edges.get(c).and_then(|m| m.get(name)).map(|(p, l)| (c.clone(), p.clone(), *l)))
+                .collect(),
+            None => Vec::new(),
+        };
+        v.sort();
+        v
+    }
+}

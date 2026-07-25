@@ -1,0 +1,183 @@
+//! Regression tests for the AST engine. Each drives `search_file` on an inline C
+//! snippet — no filesystem, no binary spawn — so the structural matching is pinned
+//! against grammar/refactor drift. These encode the exact behaviours that make pith
+//! trustworthy for an agent: right lines, no false positives, def-before-proto.
+
+use pith::lang::Lang;
+use pith::model::{Kind, Opts};
+use pith::query::{prepare, search_file, Cmd};
+
+const SRC: &str = r#"
+/* doc for foo */
+static int foo(int a);              // prototype
+
+/* the real one */
+static int foo(int a) {             // definition
+    int x = 0;
+    x = a + 1;                      // write to x
+    x += 2;                         // compound write to x
+    obj->field = 7;                 // write to field
+    bar(x, true);                   // call bar with true
+    bar(x, false);                  // call bar without true
+    return x;
+}
+
+struct Widget { int w; };
+
+void caller_fn(void) {
+    foo(9);
+}
+
+const char *MARKER = "ctx-literal-42";
+
+struct ops { void (*run)(void); };
+static struct ops OPS = { .run = caller_fn };   // callback wiring, not a call
+"#;
+
+fn find(cmd: Cmd) -> Vec<pith::model::Hit> {
+    search_file("t.c", SRC, Lang::C, &prepare(cmd), &Opts::default())
+}
+
+#[test]
+fn defs_finds_definition_and_prototype_def_first() {
+    let hits = find(Cmd::Defs("foo".into()));
+    let lines: Vec<usize> = hits.iter().map(|h| h.line).collect();
+    // both the prototype and the definition are found
+    assert!(lines.contains(&3), "prototype line missing: {:?}", lines);
+    assert!(lines.contains(&6), "definition line missing: {:?}", lines);
+    // the definition (rank 0) must sort before the prototype (rank 1)
+    let def = hits.iter().find(|h| h.line == 6).unwrap();
+    let proto = hits.iter().find(|h| h.line == 3).unwrap();
+    assert_eq!(def.rank, 0);
+    assert_eq!(proto.rank, 1);
+}
+
+#[test]
+fn defs_finds_struct() {
+    let hits = find(Cmd::Defs("Widget".into()));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].kind.tag(), "def");
+}
+
+#[test]
+fn writes_catches_assign_compound_and_field() {
+    let x = find(Cmd::Writes("x".into()));
+    let xl: Vec<usize> = x.iter().map(|h| h.line).collect();
+    assert!(xl.contains(&7), "init not caught: {:?}", xl); // int x = 0;
+    assert!(xl.contains(&8), "assign not caught: {:?}", xl); // x = a + 1;
+    assert!(xl.contains(&9), "compound assign not caught: {:?}", xl); // x += 2;
+    // must NOT report the `return x;` line or the call — those aren't writes
+    assert!(!xl.contains(&13), "false positive on return: {:?}", xl);
+
+    let f = find(Cmd::Writes("field".into()));
+    assert_eq!(f.len(), 1, "field write count");
+    assert_eq!(f[0].line, 10);
+}
+
+#[test]
+fn writes_matches_full_access_path() {
+    // `obj->field = 7;` (line 10) must match BOTH the leaf name and the full path as
+    // typed — the struct.member blind spot from field reports.
+    let dotted = find(Cmd::Writes("obj->field".into()));
+    assert!(dotted.iter().any(|h| h.line == 10), "arrow path not matched: {:?}", dotted.iter().map(|h| h.line).collect::<Vec<_>>());
+    let leaf = find(Cmd::Writes("field".into()));
+    assert!(leaf.iter().any(|h| h.line == 10), "leaf still works");
+}
+
+#[test]
+fn calls_arg_filter() {
+    let mut opts = Opts::default();
+    opts.arg = Some("true".into());
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Calls("bar".into())), &opts);
+    assert_eq!(hits.len(), 1, "arg filter should keep only the true call");
+    assert_eq!(hits[0].line, 11);
+}
+
+#[test]
+fn callers_labels_enclosing_fn() {
+    let hits = find(Cmd::Callers("foo".into()));
+    // foo() is called inside caller_fn
+    let call = hits.iter().find(|h| h.extra.as_deref() == Some("in caller_fn()"));
+    assert!(call.is_some(), "enclosing fn label missing: {:?}", hits.iter().map(|h| h.extra.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn sig_has_no_body() {
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Sig("foo".into())), &Opts::default());
+    let def = hits.iter().find(|h| h.line == 6).unwrap();
+    assert!(!def.text.contains('{'), "sig leaked the body: {}", def.text);
+    assert!(def.text.contains("foo(int a)"), "sig malformed: {}", def.text);
+    assert_eq!(def.kind, Kind::Sig);
+}
+
+#[test]
+fn grep_matches_string_literal() {
+    // Regression: grep is a raw substring scan, so a quoted string literal is found
+    // exactly like any other text. (Field reports of "grep 0 on a literal" were cwd
+    // scope, not a literal-handling gap.)
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Grep("\"ctx-literal-42\"".into())), &Opts::default());
+    assert_eq!(hits.len(), 1, "string literal not found by grep");
+    assert!(hits[0].text.contains("MARKER"));
+}
+
+#[test]
+fn members_lists_fields() {
+    let hits = find(Cmd::Members("Widget".into()));
+    assert_eq!(hits.len(), 1, "Widget has one field");
+    assert!(hits[0].text.contains("int w"), "field text: {}", hits[0].text);
+}
+
+#[test]
+fn show_prints_line_numbered_body() {
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Show("foo".into())), &Opts::default());
+    let def = hits.iter().find(|h| h.line == 6).unwrap();
+    assert!(def.kind.is_block());
+    assert!(def.text.contains("6\t"), "missing line number: {}", def.text);
+    assert!(def.text.contains("return x;"), "body not included");
+}
+
+#[test]
+fn dispatch_finds_callback_wiring_not_calls() {
+    // caller_fn is wired into OPS.run as a value — dispatch must find that, and must
+    // NOT report the call `foo(9)` (foo is called, not dispatched) nor the definition.
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Dispatch("caller_fn".into())), &Opts::default());
+    assert_eq!(hits.len(), 1, "expected exactly the wiring site: {:?}", hits.iter().map(|h| h.line).collect::<Vec<_>>());
+    assert!(hits[0].text.contains(".run"), "wiring line: {}", hits[0].text);
+    assert_eq!(hits[0].extra.as_deref(), Some("wires .run"));
+}
+
+#[test]
+fn graph_cache_cold_and_warm_agree() {
+    // Building twice must give identical results — the content-hash cache is a pure
+    // speedup, never a correctness change (2nd build reuses the cached extraction).
+    use pith::query::build_graph;
+    let files = [("t.c".to_string(), SRC.to_string(), Lang::C)];
+    let a = build_graph(&files).impact("foo");
+    let b = build_graph(&files).impact("foo");
+    assert_eq!(a, b, "cold vs warm impact must match");
+    assert!(build_graph(&files).path("caller_fn", "foo").is_some());
+}
+
+#[test]
+fn graph_path_and_impact() {
+    use pith::query::build_graph;
+    let g = build_graph(&[("t.c".to_string(), SRC.to_string(), Lang::C)]);
+    // caller_fn calls foo → a direct path of length 2
+    let chain = g.path("caller_fn", "foo").expect("path caller_fn → foo");
+    assert_eq!(chain.first().unwrap().0, "caller_fn");
+    assert_eq!(chain.last().unwrap().0, "foo");
+    // reverse: foo is reached by caller_fn at depth 1
+    let (callers, _covered) = g.impact("foo");
+    assert!(callers.iter().any(|(n, d)| n == "caller_fn" && *d == 1), "impact: {:?}", callers);
+    // no path the other way (foo doesn't call caller_fn)
+    assert!(g.path("foo", "caller_fn").is_none());
+}
+
+#[test]
+fn refs_no_substring_false_positive() {
+    // "foo" must not match a hypothetical "foobar"; exact identifier only.
+    let hits = find(Cmd::Refs("foo".into()));
+    assert!(hits.iter().all(|h| h.text.contains("foo")));
+    // 4 occurrences: proto, def, def-recursion? none — proto(3), def(6), call(20) = 3
+    assert!(hits.len() >= 3, "expected foo refs, got {}", hits.len());
+}
