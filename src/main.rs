@@ -2,7 +2,7 @@
 //! the aggregated facts from pith + rind, plus the DECIDE hints that turn facts into
 //! the next move. One read, then act.
 
-use magnus::{gather, render};
+use magnus::{gather, render, render_json};
 use std::process::exit;
 
 const HELP: &str = r#"magnus — decision board for agents: one mind-map from pith + rind, with DECIDE hints.
@@ -20,6 +20,7 @@ WHAT IT DOES
 
 OPTIONS
     --no-runtime   skip the rind probe (code only)
+    --json         emit the facts + DECIDE hints as one JSON object
     -h, --help     this text
 
 REQUIRES
@@ -38,10 +39,12 @@ fn main() {
     }
 
     let mut with_runtime = true;
+    let mut json = false;
     let mut name = None;
     for a in &args {
         match a.as_str() {
             "--no-runtime" => with_runtime = false,
+            "--json" => json = true,
             "-h" | "--help" => {
                 print!("{}", HELP);
                 exit(0);
@@ -61,7 +64,11 @@ fn main() {
     };
 
     let facts = gather::gather(&name, with_runtime);
-    print!("{}", render(&facts));
+    if json {
+        println!("{}", render_json(&facts));
+    } else {
+        print!("{}", render(&facts));
+    }
     // exit 1 if the target is nowhere to be found (likely hallucinated).
     exit(if facts.in_code || facts.runtime_found { 0 } else { 1 });
 }

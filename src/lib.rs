@@ -141,6 +141,20 @@ pub fn render(f: &Facts) -> String {
     s
 }
 
+/// Structured board for tooling: the facts + derived hints as one JSON object.
+pub fn render_json(f: &Facts) -> String {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let arr = |v: &[String]| v.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(",");
+    format!(
+        r#"{{"name":"{}","in_code":{},"site":"{}","sig":"{}","calls":[{}],"callers":[{}],"blast":{},"depth":{},"tested":{},"dispatch_sites":{},"last_change":"{}","runtime":{{"found":{},"state":"{}","reason":"{}"}},"decide":[{}]}}"#,
+        esc(&f.name), f.in_code, esc(&f.site), esc(&f.sig),
+        arr(&f.calls), arr(&f.callers),
+        f.blast, f.depth, f.tested, f.dispatch_sites, esc(&f.last_change),
+        f.runtime_found, esc(&f.runtime_state), esc(&f.runtime_reason),
+        arr(&decide(f)),
+    )
+}
+
 fn trunc(s: &str, n: usize) -> String {
     if s.chars().count() > n {
         format!("{}…", s.chars().take(n).collect::<String>())
