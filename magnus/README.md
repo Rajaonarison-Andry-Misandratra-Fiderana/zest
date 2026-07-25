@@ -56,6 +56,7 @@ The hints are the point — deterministic fact→action rules:
 | When | Hint |
 |---|---|
 | not in code **and** not in runtime | ⚠ likely hallucinated — verify before citing |
+| unreachable from any entry point | ⚠ source-level dead — is this code even live? |
 | runtime FAILED / INACTIVE | bug may be runtime, not code — fix the process first |
 | blast radius ≥ 8 | high risk — edit via `pith apply --check`, re-check callers |
 | no test coverage | prove the change with `pith verify`, add a regression test |

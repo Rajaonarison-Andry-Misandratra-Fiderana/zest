@@ -23,6 +23,7 @@ pub struct Facts {
     pub blast: usize,        // transitive reverse-reachable count (impact)
     pub depth: usize,
     pub tested: bool,
+    pub reachable: Option<bool>, // reachable from an entry point? None = unknown
     // ── change (pith history) ──
     pub last_change: String, // "hash date subject"
     // ── indirect dispatch (pith dispatch) ──
@@ -57,6 +58,12 @@ pub fn decide(f: &Facts) -> Vec<String> {
     }
 
     if f.in_code {
+        if f.reachable == Some(false) {
+            h.push(format!(
+                "⚠ SOURCE-LEVEL DEAD — '{}' is not reachable from main/callbacks/tests. Is this code even live? Confirm (`pith reachable {}`) before spending time here.",
+                f.name, f.name
+            ));
+        }
         if f.blast >= 8 {
             h.push(format!(
                 "HIGH blast radius ({} reach it) — change the body with `pith apply {} --check \"<build/test>\"`, not by hand; re-check callers after.",
@@ -114,10 +121,15 @@ pub fn render(f: &Facts) -> String {
             if f.callers.is_empty() { "(none direct)".to_string() } else { join_cap(&f.callers, 6) }
         ));
         s.push_str(&format!(
-            "│ BLAST    {} reach it (depth {}) · {}\n",
+            "│ BLAST    {} reach it (depth {}) · {}{}\n",
             f.blast,
             f.depth,
-            if f.tested { "covered by a test" } else { "⚠ NO test" }
+            if f.tested { "covered by a test" } else { "⚠ NO test" },
+            match f.reachable {
+                Some(false) => " · ⚠ SOURCE-DEAD",
+                Some(true) => " · live",
+                None => "",
+            }
         ));
         if f.dispatch_sites > 0 {
             s.push_str(&format!("│ DISPATCH {} callback-wiring site(s)\n", f.dispatch_sites));
@@ -146,10 +158,12 @@ pub fn render_json(f: &Facts) -> String {
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let arr = |v: &[String]| v.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(",");
     format!(
-        r#"{{"name":"{}","in_code":{},"site":"{}","sig":"{}","calls":[{}],"callers":[{}],"blast":{},"depth":{},"tested":{},"dispatch_sites":{},"last_change":"{}","runtime":{{"found":{},"state":"{}","reason":"{}"}},"decide":[{}]}}"#,
+        r#"{{"name":"{}","in_code":{},"site":"{}","sig":"{}","calls":[{}],"callers":[{}],"blast":{},"depth":{},"tested":{},"reachable":{},"dispatch_sites":{},"last_change":"{}","runtime":{{"found":{},"state":"{}","reason":"{}"}},"decide":[{}]}}"#,
         esc(&f.name), f.in_code, esc(&f.site), esc(&f.sig),
         arr(&f.calls), arr(&f.callers),
-        f.blast, f.depth, f.tested, f.dispatch_sites, esc(&f.last_change),
+        f.blast, f.depth, f.tested,
+        f.reachable.map(|b| b.to_string()).unwrap_or_else(|| "null".into()),
+        f.dispatch_sites, esc(&f.last_change),
         f.runtime_found, esc(&f.runtime_state), esc(&f.runtime_reason),
         arr(&decide(f)),
     )

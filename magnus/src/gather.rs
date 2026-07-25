@@ -18,10 +18,11 @@ pub fn gather(name: &str, with_runtime: bool) -> Facts {
     // Run every probe concurrently — magnus's wall time is the slowest single tool
     // (brief), not the sum of four. Each is an independent subprocess.
     let n = name.to_string();
-    let (n1, n2, n3) = (n.clone(), n.clone(), n.clone());
+    let (n1, n2, n3, n5) = (n.clone(), n.clone(), n.clone(), n.clone());
     let t_brief = std::thread::spawn(move || sh("pith", &["brief", &n1]));
     let t_hist = std::thread::spawn(move || sh("pith", &["history", &n2]));
     let t_disp = std::thread::spawn(move || sh("pith", &["dispatch", &n3, "--count"]));
+    let t_reach = std::thread::spawn(move || sh("pith", &["reachable", &n5]));
     let t_rind = if with_runtime {
         let n4 = n.clone();
         Some(std::thread::spawn(move || sh("rind", &["why", &n4])))
@@ -32,6 +33,14 @@ pub fn gather(name: &str, with_runtime: bool) -> Facts {
     parse_brief(&t_brief.join().unwrap_or_default(), &mut f);
     parse_history(&t_hist.join().unwrap_or_default(), &mut f);
     f.dispatch_sites = t_disp.join().unwrap_or_default().trim().parse().unwrap_or(0);
+    let reach = t_reach.join().unwrap_or_default();
+    f.reachable = if reach.starts_with("REACHABLE") {
+        Some(true)
+    } else if reach.starts_with("UNREACHABLE") {
+        Some(false)
+    } else {
+        None // not defined / unknown
+    };
     if let Some(t) = t_rind {
         parse_rind(&t.join().unwrap_or_default(), &mut f);
     }
