@@ -6,7 +6,12 @@ Complete reference for `pith`, the AST-aware code-search CLI.
 > Every change to a command, flag, output format, or exit code MUST be reflected
 > here in the same commit. If it isn't documented here, it doesn't exist.
 
-Version: 0.2 · Languages: C/C++, JavaScript, TypeScript (+TSX), PHP (detected per file)
+Version: 0.3 · Languages: C/C++, JavaScript, TypeScript (+TSX), PHP (detected per file)
+
+pith is both a **search tool** (locate/extract without polluting context) and a
+**deterministic substrate** an agent works through: `verify` proves its claims,
+`apply` lands edits that can't drift and roll back on a failing check, `history`
+gives change context. Everything is exact AST + git + compiler — no LLM, no guessing.
 
 ---
 
@@ -267,7 +272,9 @@ pith members Monitor
 | "fields of type T" | `pith members T` |
 | "every reference to X" | `pith refs X` |
 | free-text / non-symbol string | `pith grep P` |
-| free-text across non-C files | ripgrep |
+| "does this symbol/claim/citation actually hold?" | `pith verify …` |
+| "land this edit safely (compile-gated, rollback)" | `pith apply F --check …` |
+| "is this bug new / who last touched F" | `pith history F` |
 
 With `show`, `bundle`, `dispatch`, `path`, and `impact`, pith now covers the source-
 extraction, blast-radius, and dynamic-dispatch questions that previously needed a
@@ -304,7 +311,61 @@ What each command does across languages:
   Precise in C/PHP; in JS/TS, higher-order and dynamic dispatch mean some edges aren't
   resolvable — the result is direct calls only (never a guessed edge).
 
-## 9. Limits
+## 9. Substrate verbs (for agents)
+
+Beyond search, pith gives an agent three deterministic verbs that ground, land, and
+contextualise its work — no LLM in any of them. The loop:
+
+```
+find (locate) → verify (prove) → apply (land) → compiler (validate) → history (context)
+```
+
+### `pith verify <check> …`
+Prove-or-reject a factual claim against the code. Exit `0` CONFIRMED, `1` REFUTED,
+`2` usage. Print (or `--json`) the verdict + evidence `path:line`.
+
+| Check | Confirms |
+|---|---|
+| `verify exists <sym>` | the symbol is actually defined (catches a hallucinated symbol) |
+| `verify calls <a> <b>` | `a` directly calls `b` |
+| `verify writes <sym>` | the symbol is mutated somewhere |
+| `verify cite <path:line> <text>` | that line really contains `<text>` (citation check) |
+
+```
+pith verify exists ws_collapse        → CONFIRMED  ws_collapse is defined  (src/lemon.c:1657)
+pith verify exists ws_collapze_typo   → REFUTED   … no definition found — likely hallucinated   (exit 1)
+pith verify cite tag_slide.h:67 plane_slide_hidden   → CONFIRMED  (c->plane_slide_hidden = false;)
+```
+
+### `pith apply <sym> --body-file F [--decl] [--path P] [--check "cmd"] [--dry-run]`
+Replace the symbol's **body** (or the whole definition with `--decl`) with the text in
+`F` (or piped on stdin). The edit range comes from the **AST**, not a line number or a
+context match, so it can't drift. Formatting outside the body is byte-preserved.
+
+- `--check "cmd"` runs `cmd` after the edit and **rolls back** if it exits non-zero —
+  a failing compile/test never lands. The agent cannot leave a broken file.
+- `--dry-run` prints the current vs proposed body and writes nothing.
+- Refuses an unknown symbol; refuses an ambiguous one until `--path` narrows it.
+
+```
+pith apply add --body-file fix.txt --check "gcc -c m.c -o /dev/null"
+→ applied + verified: body add at m.c:2 (check passed)
+# on a failing check: "check FAILED → rolled back m.c (no change)" (exit 1)
+```
+
+### `pith history <sym>`
+The commits that changed the symbol's **own lines** (`git log -L`), so the agent knows
+if a bug is new and who last touched it. Falls back to whole-file history if the range
+isn't tracked line-precise.
+
+```
+pith history ws_collapse
+history of ws_collapse (src/lemon.c:1657):
+  9fd50bd  2026-07-22  fix(workspace): no duplicate window during last-close plane slide
+  …
+```
+
+## 10. Limits
 
 - `grep` is literal (no regex).
 - **Searches under the current directory only.** pith walks `.` — run it from the

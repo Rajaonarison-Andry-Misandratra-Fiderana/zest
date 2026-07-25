@@ -42,6 +42,20 @@ pub fn collect(root: &std::path::Path, opts: &Opts) -> Vec<PathBuf> {
     out
 }
 
+/// Collect every source file as `(label, source, lang)`, lossy-decoded. The input the
+/// graph + verbs (verify/apply/history) operate on.
+pub fn collect_pairs(root: &std::path::Path, opts: &Opts) -> Vec<(String, String, Lang)> {
+    collect(root, opts)
+        .iter()
+        .filter_map(|p| {
+            let lang = Lang::from_path(p)?;
+            let bytes = std::fs::read(p).ok()?;
+            let label = p.strip_prefix("./").unwrap_or(p).to_string_lossy().to_string();
+            Some((label, String::from_utf8_lossy(&bytes).into_owned(), lang))
+        })
+        .collect()
+}
+
 /// Absolute paths of files changed since `gitref` (staged, unstaged, and committed
 /// diff vs the ref). Returns None if git is unavailable or the ref is unknown, so
 /// the caller falls back to a full walk rather than silently searching nothing.

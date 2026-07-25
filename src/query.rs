@@ -459,6 +459,78 @@ fn grep(src: &[u8], path: &str, pat: &str, hits: &mut Vec<Hit>) {
     }
 }
 
+// ── symbol location (shared by verify / apply / history) ────────────────────
+
+/// Where a symbol is defined, with the byte ranges needed to edit it safely.
+pub struct DefLoc {
+    pub path: String,
+    pub start_byte: usize,
+    pub end_byte: usize,             // the whole definition node
+    pub body: Option<(usize, usize)>, // the body node span (`{ … }`), if any
+    pub start_line: usize,
+    pub end_line: usize,
+    pub is_proto: bool,
+}
+
+/// Every definition site of `name` across the given files, with exact byte + line
+/// ranges. The ground-truth locator: `verify` uses it to confirm a symbol exists,
+/// `apply` to splice a new body, `history` to git-log the symbol's lines.
+pub fn locate_symbol(files: &[(String, String, Lang)], name: &str) -> Vec<DefLoc> {
+    let mut defs_qs: HashMap<Lang, Query> = HashMap::new();
+    for &lang in &Lang::ALL {
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.defs_q()) {
+            defs_qs.insert(lang, q);
+        }
+    }
+    let mut out = Vec::new();
+    for (label, src, lang) in files {
+        let bytes = src.as_bytes();
+        let dq = match defs_qs.get(lang) {
+            Some(q) => q,
+            None => continue,
+        };
+        let tree = match parse_with(*lang, src) {
+            Some(t) => t,
+            None => continue,
+        };
+        run_q(dq, tree.root_node(), bytes, |m, query| {
+            let decl = match cap(m, query, "decl") {
+                Some(n) => n,
+                None => return,
+            };
+            let got = match base_ident(decl, bytes, *lang) {
+                Some((_, s)) => s,
+                None => return,
+            };
+            if got != name {
+                return;
+            }
+            let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
+            let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+            let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
+            let body = outer.child_by_field_name("body").map(|b| (b.start_byte(), b.end_byte()));
+            out.push(DefLoc {
+                path: label.clone(),
+                start_byte: outer.start_byte(),
+                end_byte: outer.end_byte(),
+                body,
+                start_line: outer.start_position().row + 1,
+                end_line: outer.end_position().row + 1,
+                is_proto,
+            });
+        });
+    }
+    // Real definitions before prototypes.
+    out.sort_by_key(|d| d.is_proto);
+    out
+}
+
+/// Does `caller` contain a direct call to `callee`, and where? (for `verify calls`).
+pub fn verify_call(files: &[(String, String, Lang)], caller: &str, callee: &str) -> Option<(String, usize)> {
+    let g = build_graph(files);
+    g.edges.get(caller).and_then(|m| m.get(callee)).cloned()
+}
+
 // ── call graph (transitive: `path` and `impact`) ────────────────────────────
 
 /// A whole-project direct-call graph. Edges are function→function (a direct call

@@ -8,7 +8,7 @@
 use pith::lang::Lang;
 use pith::model::Opts;
 use pith::query::Cmd;
-use pith::{model, output, query, walk};
+use pith::{model, output, query, verbs, walk};
 use rayon::prelude::*;
 use std::path::Path;
 use std::process::exit;
@@ -38,6 +38,14 @@ COMMANDS
     impact <fn>          every function that transitively reaches fn + test coverage
     grep   <pattern>     literal substring fallback, same output contract
 
+  SUBSTRATE VERBS (deterministic ground-truth, for agents)
+    verify exists <sym>          is the symbol defined? (catch a hallucinated symbol)
+    verify calls <a> <b>         does a directly call b?
+    verify writes <sym>          is the symbol ever mutated?
+    verify cite <path:line> <s>  does that line really contain <s>? (citation check)
+    apply  <sym> --body-file F   replace the symbol's body (AST-located), then --check
+    history <sym>                commits that changed the symbol's own lines (git -L)
+
 OPTIONS
     --budget N           max hits emitted (default 60); overflow shown as "+N more"
     --more               lift the budget (10000) for an exhaustive sweep
@@ -48,6 +56,10 @@ OPTIONS
     --since <ref>        only files changed since a git ref (review/verify scope)
     --path <substr>      restrict to paths containing <substr>
     --json               JSONL output (one object per line, trailing {"more":N})
+    --body-file F        apply: file with the replacement body (or pipe on stdin)
+    --check "cmd"        apply: run cmd after the edit; roll back on non-zero exit
+    --dry-run            apply: print the change, don't write
+    --decl               apply: replace the whole definition, not just the body
     -h, --help           this text
 
 CONTRACT
@@ -100,6 +112,16 @@ fn main() {
                 opts.path_glob = args.get(i).cloned();
             }
             "--json" => opts.json = true,
+            "--body-file" => {
+                i += 1;
+                opts.body_file = args.get(i).cloned();
+            }
+            "--check" => {
+                i += 1;
+                opts.check = args.get(i).cloned();
+            }
+            "--dry-run" => opts.dry_run = true,
+            "--decl" => opts.use_decl = true,
             "-h" | "--help" => {
                 print!("{}", HELP);
                 exit(0);
@@ -113,6 +135,30 @@ fn main() {
     // then traverse. Handled before the per-file hit commands.
     if cmd_name == "path" || cmd_name == "impact" {
         exit(run_graph(&cmd_name, &positional, &opts));
+    }
+
+    // Substrate verbs — they operate on the whole file set + the AST engine.
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "history") {
+        let pairs = walk::collect_pairs(Path::new("."), &opts);
+        let code = match cmd_name.as_str() {
+            "verify" => verbs::run_verify(&pairs, &positional, &opts),
+            "apply" => match positional.first() {
+                Some(sym) => verbs::run_apply(&pairs, sym, &opts),
+                None => {
+                    eprintln!("pith apply <symbol> --body-file F [--decl] [--path P] [--check \"cmd\"] [--dry-run]");
+                    2
+                }
+            },
+            "history" => match positional.first() {
+                Some(sym) => verbs::run_history(&pairs, sym, &opts),
+                None => {
+                    eprintln!("pith history <symbol>");
+                    2
+                }
+            },
+            _ => unreachable!(),
+        };
+        exit(code);
     }
 
     let name = match positional.first() {

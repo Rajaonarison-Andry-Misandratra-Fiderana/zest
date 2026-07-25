@@ -1,9 +1,20 @@
 # pith
 
-**AST-aware code search built for AI agents.** Multi-language, indexless, token-cheap.
+**A deterministic code substrate for AI agents.** Multi-language, indexless, token-cheap.
 
-Supports **C/C++, JavaScript, TypeScript (+ TSX), and PHP** — the language is picked
-per file, so a mixed repo just works.
+pith is two things behind one binary:
+- a **search tool** that locates and extracts exactly what's relevant, so an agent's
+  context stays clean (it reasons better on signal, not noise);
+- a **ground-truth substrate** the agent works *through* — `verify` proves its claims,
+  `apply` lands edits that can't drift and roll back on a failing check, `history`
+  gives change context. No LLM in any of it; exact AST + git + compiler.
+
+Supports **C/C++, JavaScript, TypeScript (+ TSX), and PHP** — language picked per file,
+so a mixed repo just works.
+
+```
+find (locate) → verify (prove) → apply (land) → compiler (validate) → history (context)
+```
 
 `pith` answers narrow, structural questions about a C/C++ codebase and returns the
 **minimum verifiable answer** — one verbatim `path:line` per hit, hard-capped — so an
@@ -54,6 +65,21 @@ contract, exit codes, recipes, and an agent decision table. Kept in sync with th
 | `pith path <a> <b>`   | shortest direct-call chain from a to b |
 | `pith impact <fn>`    | every function that transitively reaches fn + test coverage |
 | `pith grep <pattern>` | literal substring fallback, same output contract |
+
+### Substrate verbs (deterministic, for agents)
+
+| Command | Does |
+|---|---|
+| `pith verify exists <sym>` | is the symbol really defined? (catch a hallucinated symbol) — exit 1 if not |
+| `pith verify calls <a> <b>` | does `a` directly call `b`? |
+| `pith verify writes <sym>` | is the symbol ever mutated? |
+| `pith verify cite <path:line> <text>` | does that line really contain `<text>`? |
+| `pith apply <sym> --body-file F --check "cmd"` | replace the symbol's body (AST-located); run `cmd`, **roll back on failure** |
+| `pith history <sym>` | commits that changed the symbol's own lines (`git log -L`) |
+
+`verify` exits `0` CONFIRMED / `1` REFUTED — an agent's claim is checked against the
+code, not trusted. `apply` never edits by line number or context match (no drift) and a
+failing compile/test never lands — the agent can't leave a broken file.
 
 ## Options
 

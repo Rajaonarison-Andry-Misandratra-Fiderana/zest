@@ -5,4 +5,5 @@ pub mod lang;
 pub mod model;
 pub mod output;
 pub mod query;
+pub mod verbs;
 pub mod walk;
