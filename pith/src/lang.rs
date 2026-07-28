@@ -95,6 +95,19 @@ impl Lang {
             Php => MEMBERS_PHP,
         }
     }
+    /// Broad symbol query — a SUPERSET of `defs_q` that also captures struct/union
+    /// fields, enum constants and class properties. Used by `symbols`/`verify exists`
+    /// so a real field or enumerator (e.g. a config-struct member) is never reported as
+    /// "not found / hallucinated". Kept SEPARATE from `defs_q` on purpose: the call graph
+    /// (`dead`/`reachable`) must stay function-scoped, so it keeps using `defs_q`.
+    pub fn symbols_q(self) -> &'static str {
+        match self {
+            C => SYMBOLS_C,
+            Js => SYMBOLS_JS,
+            Ts | Tsx => SYMBOLS_TS,
+            Php => SYMBOLS_PHP,
+        }
+    }
 
     // ── node-kind decisions used by the matchers ─────────────────────────────
 
@@ -223,6 +236,20 @@ const MEMBERS_C: &str = r#"
     (struct_specifier name: (type_identifier) @n body: (field_declaration_list) @body)
     (union_specifier  name: (type_identifier) @n body: (field_declaration_list) @body)
 "#;
+// Broad: DEFS_C + struct/union fields + enum constants. The kind is read from the
+// non-`decl` capture name (fn/proto/struct/union/enum/typedef/macro/field/enumconst).
+const SYMBOLS_C: &str = r#"
+    (function_definition declarator: (_) @decl) @fn
+    (declaration declarator: (function_declarator declarator: (_) @decl)) @proto
+    (struct_specifier name: (type_identifier) @decl) @struct
+    (union_specifier name: (type_identifier) @decl) @union
+    (enum_specifier name: (type_identifier) @decl) @enum
+    (type_definition declarator: (_) @decl) @typedef
+    (preproc_def name: (identifier) @decl) @macro
+    (preproc_function_def name: (identifier) @decl) @macro
+    (field_declaration declarator: (_) @decl) @field
+    (enumerator name: (identifier) @decl) @enumconst
+"#;
 
 // ── JavaScript ─────────────────────────────────────────────────────────────
 
@@ -248,6 +275,15 @@ const WRITES_JS: &str = r#"
 "#;
 const MEMBERS_JS: &str = r#"
     (class_declaration name: (identifier) @n body: (class_body) @body)
+"#;
+const SYMBOLS_JS: &str = r#"
+    (function_declaration name: (identifier) @decl) @fn
+    (generator_function_declaration name: (identifier) @decl) @fn
+    (method_definition name: (property_identifier) @decl) @fn
+    (class_declaration name: (identifier) @decl) @class
+    (variable_declarator name: (identifier) @decl value: (arrow_function)) @fn
+    (variable_declarator name: (identifier) @decl value: (function_expression)) @fn
+    (field_definition property: (property_identifier) @decl) @field
 "#;
 
 // ── TypeScript (+ TSX) ─────────────────────────────────────────────────────
@@ -275,6 +311,20 @@ const MEMBERS_TS: &str = r#"
     (abstract_class_declaration name: (type_identifier) @n body: (class_body) @body)
     (interface_declaration name: (type_identifier) @n body: (interface_body) @body)
 "#;
+const SYMBOLS_TS: &str = r#"
+    (function_declaration name: (identifier) @decl) @fn
+    (generator_function_declaration name: (identifier) @decl) @fn
+    (method_definition name: (property_identifier) @decl) @fn
+    (class_declaration name: (type_identifier) @decl) @class
+    (abstract_class_declaration name: (type_identifier) @decl) @class
+    (variable_declarator name: (identifier) @decl value: (arrow_function)) @fn
+    (variable_declarator name: (identifier) @decl value: (function_expression)) @fn
+    (interface_declaration name: (type_identifier) @decl) @interface
+    (type_alias_declaration name: (type_identifier) @decl) @typedef
+    (enum_declaration name: (identifier) @decl) @enum
+    (public_field_definition name: (property_identifier) @decl) @field
+    (property_signature name: (property_identifier) @decl) @field
+"#;
 
 // ── PHP ────────────────────────────────────────────────────────────────────
 
@@ -301,4 +351,14 @@ const MEMBERS_PHP: &str = r#"
     (class_declaration name: (name) @n body: (declaration_list) @body)
     (interface_declaration name: (name) @n body: (declaration_list) @body)
     (trait_declaration name: (name) @n body: (declaration_list) @body)
+"#;
+const SYMBOLS_PHP: &str = r#"
+    (function_definition name: (name) @decl) @fn
+    (method_declaration name: (name) @decl) @fn
+    (class_declaration name: (name) @decl) @class
+    (interface_declaration name: (name) @decl) @interface
+    (trait_declaration name: (name) @decl) @trait
+    (enum_declaration name: (name) @decl) @enum
+    (property_element (variable_name (name) @decl)) @field
+    (const_element (name) @decl) @const
 "#;

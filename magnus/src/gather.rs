@@ -19,10 +19,15 @@ pub fn gather(name: &str, with_runtime: bool) -> Facts {
     // (brief), not the sum of four. Each is an independent subprocess.
     let n = name.to_string();
     let (n1, n2, n3, n5) = (n.clone(), n.clone(), n.clone(), n.clone());
+    let (n6, n7) = (n.clone(), n.clone());
     let t_brief = std::thread::spawn(move || sh("pith", &["brief", &n1]));
     let t_hist = std::thread::spawn(move || sh("pith", &["history", &n2]));
     let t_disp = std::thread::spawn(move || sh("pith", &["dispatch", &n3, "--count"]));
     let t_reach = std::thread::spawn(move || sh("pith", &["reachable", &n5]));
+    // Broad symbol index + literal text count — the false-negative backstop. These let
+    // the board tell "hallucinated" apart from "real field / near-miss / config key".
+    let t_sym = std::thread::spawn(move || sh("pith", &["symbols", &n6]));
+    let t_grep = std::thread::spawn(move || sh("pith", &["grep", &n7, "--count"]));
     let t_rind = if with_runtime {
         let n4 = n.clone();
         Some(std::thread::spawn(move || sh("rind", &["why", &n4])))
@@ -33,6 +38,8 @@ pub fn gather(name: &str, with_runtime: bool) -> Facts {
     parse_brief(&t_brief.join().unwrap_or_default(), &mut f);
     parse_history(&t_hist.join().unwrap_or_default(), &mut f);
     f.dispatch_sites = t_disp.join().unwrap_or_default().trim().parse().unwrap_or(0);
+    parse_symbols(&t_sym.join().unwrap_or_default(), name, &mut f);
+    f.grep_hits = t_grep.join().unwrap_or_default().trim().parse().unwrap_or(0);
     let reach = t_reach.join().unwrap_or_default();
     f.reachable = if reach.starts_with("REACHABLE") {
         Some(true)
@@ -43,8 +50,108 @@ pub fn gather(name: &str, with_runtime: bool) -> Facts {
     };
     if let Some(t) = t_rind {
         parse_rind(&t.join().unwrap_or_default(), &mut f);
+        if f.runtime_found {
+            f.runtime_linked = repo_declares(name);
+        }
     }
     f
+}
+
+/// Parse `pith symbols` ("name\tkind\tpath:line") into the exact-symbol + near-miss
+/// fields. An EXACT name match that `brief` missed (a field/macro/enum) is recorded as a
+/// real symbol with its kind; every other match is a near-miss suggestion.
+fn parse_symbols(out: &str, name: &str, f: &mut Facts) {
+    for l in out.lines() {
+        let mut it = l.split('\t');
+        let nm = it.next().unwrap_or("").trim();
+        if nm.is_empty() || nm.starts_with('…') {
+            continue;
+        }
+        let kind = it.next().unwrap_or("").trim();
+        let site = it.next().unwrap_or("").trim();
+        if nm == name {
+            f.exact_sym = true;
+            if f.sym_kind.is_empty() {
+                f.sym_kind = kind.to_string();
+            }
+            if f.site.is_empty() && !site.is_empty() {
+                f.site = site.to_string();
+            }
+        } else if !f.related.contains(&nm.to_string()) {
+            f.related.push(nm.to_string());
+        }
+    }
+}
+
+/// Proof-of-link for a runtime match: does THIS repo (cwd tree) actually build or ship a
+/// binary / systemd unit of this name? Scans build files (`meson.build`, `CMakeLists.txt`,
+/// `Cargo.toml`) and `*.service` units. Bounded walk — deterministic, no network, sub-ms.
+/// Without this proof, a systemd unit sharing a name with a code symbol is a homonym.
+fn repo_declares(name: &str) -> bool {
+    fn build_declares(txt: &str, name: &str) -> bool {
+        let pats = [
+            format!("executable('{}'", name),
+            format!("executable(\"{}\"", name),
+            format!("add_executable({}", name),
+            format!("add_executable( {}", name),
+            format!("name = \"{}\"", name),
+            format!("name=\"{}\"", name),
+        ];
+        if pats.iter().any(|p| txt.contains(p.as_str())) {
+            return true;
+        }
+        for l in txt.lines() {
+            if let Some(v) = l.trim().strip_prefix("ExecStart=") {
+                let bin = v.split_whitespace().next().unwrap_or("");
+                let base = bin.rsplit('/').next().unwrap_or(bin);
+                if base == name {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    fn walk(dir: &std::path::Path, name: &str, unit: &str, depth: usize, budget: &mut usize) -> bool {
+        if depth > 6 || *budget == 0 {
+            return false;
+        }
+        let rd = match std::fs::read_dir(dir) {
+            Ok(r) => r,
+            Err(_) => return false,
+        };
+        for e in rd.flatten() {
+            if *budget == 0 {
+                break;
+            }
+            let p = e.path();
+            let fname = e.file_name();
+            let fname = fname.to_string_lossy();
+            if p.is_dir() {
+                if matches!(fname.as_ref(), ".git" | "target" | "node_modules" | "build" | ".cache" | "dist") {
+                    continue;
+                }
+                if walk(&p, name, unit, depth + 1, budget) {
+                    return true;
+                }
+            } else {
+                *budget -= 1;
+                if fname == unit {
+                    return true;
+                }
+                if matches!(fname.as_ref(), "meson.build" | "CMakeLists.txt" | "Cargo.toml") || fname.ends_with(".service") {
+                    if let Ok(txt) = std::fs::read_to_string(&p) {
+                        if build_declares(&txt, name) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+    let unit = format!("{}.service", name);
+    let mut budget = 4000usize;
+    walk(std::path::Path::new("."), name, &unit, 0, &mut budget)
 }
 
 /// Parse `pith brief` text into the code fields.

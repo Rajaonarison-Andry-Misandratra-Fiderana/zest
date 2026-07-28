@@ -565,6 +565,82 @@ pub fn locate_symbol(files: &[(String, String, Lang)], name: &str) -> Vec<DefLoc
     out
 }
 
+/// One symbol found by `find_symbols` — name, its kind (fn/field/macro/enum/…), site.
+pub struct SymHit {
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub line: usize,
+}
+
+/// Every DEFINED symbol whose name matches `needle`, across all files, using the broad
+/// `symbols_q` (functions, types, macros AND struct fields / enum constants / class
+/// properties). `exact` = whole-name match; otherwise substring ("related symbols").
+///
+/// This is the false-negative backstop: `verify exists`/magnus consult it so a real
+/// field or enumerator is never reported "hallucinated", and a near-miss name surfaces
+/// its true neighbours instead of a blunt "not found". Deterministic (sorted).
+pub fn find_symbols(files: &[(String, String, Lang)], needle: &str, exact: bool) -> Vec<SymHit> {
+    let mut qs: HashMap<Lang, Query> = HashMap::new();
+    for &lang in &Lang::ALL {
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.symbols_q()) {
+            qs.insert(lang, q);
+        }
+    }
+    let leaf = leaf_token(needle);
+    let mut out: Vec<SymHit> = Vec::new();
+    let mut seen: HashSet<(String, String, usize)> = HashSet::new();
+    for (label, src, lang) in files {
+        // Substring pre-gate: any matching symbol name must contain the leaf literally.
+        if !leaf.is_empty() && !src.contains(leaf) {
+            continue;
+        }
+        let q = match qs.get(lang) {
+            Some(q) => q,
+            None => continue,
+        };
+        let tree = match parse_with(*lang, src) {
+            Some(t) => t,
+            None => continue,
+        };
+        let bytes = src.as_bytes();
+        run_q(q, tree.root_node(), bytes, |m, query| {
+            let decl = match cap(m, query, "decl") {
+                Some(n) => n,
+                None => return,
+            };
+            let got = match base_ident(decl, bytes, *lang) {
+                Some((_, s)) => s,
+                None => return,
+            };
+            let hit = if exact { got == needle } else { got.contains(needle) };
+            if !hit {
+                return;
+            }
+            let kind = m
+                .captures
+                .iter()
+                .find(|c| query.capture_names()[c.index as usize] != "decl")
+                .map(|c| query.capture_names()[c.index as usize])
+                .unwrap_or("symbol")
+                .to_string();
+            let line = decl.start_position().row + 1;
+            if seen.insert((got.clone(), label.clone(), line)) {
+                out.push(SymHit { name: got, kind, path: label.clone(), line });
+            }
+        });
+    }
+    // Exact matches first, then by name / site — deterministic ordering.
+    out.sort_by(|a, b| {
+        (a.name != needle)
+            .cmp(&(b.name != needle))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    out
+}
+
 /// Does `caller` contain a direct call to `callee`, and where? (for `verify calls`).
 pub fn verify_call(files: &[(String, String, Lang)], caller: &str, callee: &str) -> Option<(String, usize)> {
     let g = build_graph(files);

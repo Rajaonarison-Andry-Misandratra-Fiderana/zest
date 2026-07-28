@@ -69,6 +69,9 @@ fn main() {
     } else {
         print!("{}", render(&facts));
     }
-    // exit 1 if the target is nowhere to be found (likely hallucinated).
-    exit(if facts.in_code || facts.runtime_found { 0 } else { 1 });
+    // exit 1 ONLY when the target is nowhere to be found by ANY source — no symbol, no
+    // near-miss, no literal text, no runtime. (A real field / config-key / homonym is a
+    // 0, not an accusation of hallucination.)
+    let found = facts.exists_in_code() || facts.runtime_found || !facts.related.is_empty() || facts.grep_hits > 0;
+    exit(if found { 0 } else { 1 });
 }

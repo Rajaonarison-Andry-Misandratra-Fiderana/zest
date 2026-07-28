@@ -28,36 +28,104 @@ pub struct Facts {
     pub last_change: String, // "hash date subject"
     // ── indirect dispatch (pith dispatch) ──
     pub dispatch_sites: usize,
+    // ── broad symbol index (pith symbols) ──
+    pub exact_sym: bool,     // an exact symbol exists (fn/type/field/macro/enum)
+    pub sym_kind: String,    // friendly kind of the exact symbol ("field", "macro", …)
+    pub related: Vec<String>, // defined symbols whose name CONTAINS the query (near-misses)
+    pub grep_hits: usize,    // literal textual occurrences of the token (config keys, comments)
     // ── runtime (rind) ──
     pub runtime_found: bool,
     pub runtime_state: String, // RUNNING / FAILED / INACTIVE / NOT-FOUND
     pub runtime_reason: String,
+    /// Proof-of-link: this repo actually BUILDS/SHIPS a binary or unit of this name
+    /// (an `executable()`/`add_executable`/`[[bin]]`/`<name>.service`/`ExecStart`). A
+    /// runtime match with no such proof is a homonym and must NOT drive the decision.
+    pub runtime_linked: bool,
+}
+
+impl Facts {
+    /// Does this name exist in the code at all — as a callable def OR any broad symbol?
+    pub fn exists_in_code(&self) -> bool {
+        self.in_code || self.exact_sym
+    }
+    /// Is the exact symbol a callable function/method (so caller/blast/dead hints apply)?
+    /// A struct field, macro, enum constant or type is NOT callable.
+    fn callable(&self) -> bool {
+        self.in_code && matches!(self.sym_kind.as_str(), "" | "function" | "prototype" | "method")
+    }
 }
 
 /// Derive the DECIDE hints — the reasoning accelerator. Each hint ties a fact (or a
 /// combination) to a concrete next move, so the agent doesn't re-derive it.
 pub fn decide(f: &Facts) -> Vec<String> {
     let mut h = Vec::new();
+    let exists = f.exists_in_code();
 
-    if !f.in_code && !f.runtime_found {
+    // ── false-negative contract ────────────────────────────────────────────────
+    // "NOT FOUND / hallucinated" is emitted ONLY when THREE independent sources are
+    // all empty: no callable def, no broad symbol, no near-miss, no literal text, no
+    // linked runtime. Anything less is a specific, non-accusatory hint — the tool must
+    // never call a real field/macro/config-key a hallucination.
+    if !exists && !f.runtime_linked {
+        if f.related.is_empty() && f.grep_hits == 0 && !f.runtime_found {
+            h.push(format!(
+                "⚠ '{}' NOT FOUND anywhere — no symbol, no near-miss, no text match, no linked service. Likely a hallucinated name; verify before citing it.",
+                f.name
+            ));
+            return h;
+        }
+        if !f.related.is_empty() {
+            h.push(format!(
+                "no symbol named exactly '{}', but {} related symbol(s) exist: {}. This is REAL code, not a phantom — did you mean one of these? (`pith symbols {}`).",
+                f.name, f.related.len(), join_cap(&f.related, 8), f.name
+            ));
+        }
+        if f.grep_hits > 0 {
+            h.push(format!(
+                "no DEFINED symbol '{}', but {} literal text occurrence(s) — a config key, macro arg, comment or filename. Inspect with `pith grep {}`; not necessarily wrong.",
+                f.name, f.grep_hits, f.name
+            ));
+        }
+        if f.runtime_found {
+            h.push(format!(
+                "note: a systemd unit/process named '{}' exists but this repo does not build or ship it (no executable/unit declaration) — a NAME COLLISION, unrelated to the code. Ignored; run `rind why {}` only if you truly meant the service.",
+                f.name, f.name
+            ));
+        }
+        if h.is_empty() {
+            h.push(format!("'{}' — no strong signal; inspect with `pith symbols {}` / `pith grep {}`.", f.name, f.name, f.name));
+        }
+        return h;
+    }
+
+    // Runtime dominates ONLY when the link is proven (repo builds/ships this unit). An
+    // unlinked runtime match against a real code symbol is a homonym — demote it.
+    if f.runtime_found && f.runtime_linked {
+        match f.runtime_state.as_str() {
+            "FAILED" | "INACTIVE" => h.push(format!(
+                "⚠ RUNTIME {}: {} — the bug may be RUNTIME, not code. Fix/inspect the process first (`rind why {}`), don't edit blindly.",
+                f.runtime_state, f.runtime_reason, f.name
+            )),
+            "RUNNING" => h.push("runtime is up — this is a code/logic question, not a dead process.".into()),
+            _ => {}
+        }
+    } else if f.runtime_found && exists {
         h.push(format!(
-            "⚠ '{}' NOT FOUND in code or runtime — likely a hallucinated name. Verify before citing it.",
+            "note: a service named '{}' exists but is not proven related to this code symbol (repo declares no such binary/unit) — treating as a homonym, not driving the decision.",
             f.name
         ));
-        return h; // nothing else is trustworthy
     }
 
-    // Runtime dominates: if the process is down, the code may be innocent.
-    match f.runtime_state.as_str() {
-        "FAILED" | "INACTIVE" => h.push(format!(
-            "⚠ RUNTIME {}: {} — the bug may be RUNTIME, not code. Fix/inspect the process first (`rind why {}`), don't edit blindly.",
-            f.runtime_state, f.runtime_reason, f.name
-        )),
-        "RUNNING" => h.push("runtime is up — this is a code/logic question, not a dead process.".into()),
-        _ => {}
+    // Non-callable symbol (field / macro / enum constant / type): caller/blast/dead
+    // reasoning doesn't apply — steer to the right verbs instead.
+    if f.exact_sym && !f.callable() {
+        h.push(format!(
+            "'{}' is a {} (not a function) — trace it with `pith writes {}` (mutations) and `pith refs {}` (uses); callers/blast/dead don't apply.",
+            f.name, if f.sym_kind.is_empty() { "symbol" } else { &f.sym_kind }, f.name, f.name
+        ));
     }
 
-    if f.in_code {
+    if f.callable() {
         if f.reachable == Some(false) {
             h.push(format!(
                 "⚠ SOURCE-LEVEL DEAD — '{}' is not reachable from main/callbacks/tests. Is this code even live? Confirm (`pith reachable {}`) before spending time here.",
@@ -137,12 +205,23 @@ pub fn render(f: &Facts) -> String {
         if !f.last_change.is_empty() {
             s.push_str(&format!("│ CHANGED  {}\n", trunc(&f.last_change, 80)));
         }
+    } else if f.exact_sym {
+        // A real symbol that isn't a callable def (field / macro / enum / type).
+        let kind = if f.sym_kind.is_empty() { "symbol" } else { &f.sym_kind };
+        s.push_str(&format!("│ CODE     {}  ({})\n", f.site, kind));
     } else {
         s.push_str("│ CODE     (no definition found)\n");
+        if !f.related.is_empty() {
+            s.push_str(&format!("│ RELATED  {}\n", join_cap(&f.related, 8)));
+        }
+        if f.grep_hits > 0 {
+            s.push_str(&format!("│ TEXT     {} literal occurrence(s) (config key / comment / filename)\n", f.grep_hits));
+        }
     }
 
     if f.runtime_found {
-        s.push_str(&format!("│ RUNTIME  {} — {}\n", f.runtime_state, trunc(&f.runtime_reason, 70)));
+        let link = if f.runtime_linked { "" } else { "   [name collision — not built by this repo]" };
+        s.push_str(&format!("│ RUNTIME  {} — {}{}\n", f.runtime_state, trunc(&f.runtime_reason, 60), link));
     }
 
     s.push_str(&format!("├─ DECIDE {}\n", "─".repeat(50)));
@@ -158,13 +237,13 @@ pub fn render_json(f: &Facts) -> String {
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let arr = |v: &[String]| v.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(",");
     format!(
-        r#"{{"name":"{}","in_code":{},"site":"{}","sig":"{}","calls":[{}],"callers":[{}],"blast":{},"depth":{},"tested":{},"reachable":{},"dispatch_sites":{},"last_change":"{}","runtime":{{"found":{},"state":"{}","reason":"{}"}},"decide":[{}]}}"#,
-        esc(&f.name), f.in_code, esc(&f.site), esc(&f.sig),
-        arr(&f.calls), arr(&f.callers),
+        r#"{{"name":"{}","in_code":{},"exact_sym":{},"sym_kind":"{}","site":"{}","sig":"{}","calls":[{}],"callers":[{}],"related":[{}],"grep_hits":{},"blast":{},"depth":{},"tested":{},"reachable":{},"dispatch_sites":{},"last_change":"{}","runtime":{{"found":{},"linked":{},"state":"{}","reason":"{}"}},"decide":[{}]}}"#,
+        esc(&f.name), f.in_code, f.exact_sym, esc(&f.sym_kind), esc(&f.site), esc(&f.sig),
+        arr(&f.calls), arr(&f.callers), arr(&f.related), f.grep_hits,
         f.blast, f.depth, f.tested,
         f.reachable.map(|b| b.to_string()).unwrap_or_else(|| "null".into()),
         f.dispatch_sites, esc(&f.last_change),
-        f.runtime_found, esc(&f.runtime_state), esc(&f.runtime_reason),
+        f.runtime_found, f.runtime_linked, esc(&f.runtime_state), esc(&f.runtime_reason),
         arr(&decide(f)),
     )
 }

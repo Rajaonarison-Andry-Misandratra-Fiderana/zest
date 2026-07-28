@@ -29,14 +29,57 @@ fn not_found_anywhere_flags_hallucination() {
 }
 
 #[test]
-fn runtime_failure_leads() {
+fn linked_runtime_failure_leads() {
     let mut f = base();
     f.runtime_found = true;
+    f.runtime_linked = true; // repo builds/ships this unit → the match is trustworthy
     f.runtime_state = "FAILED".into();
     f.runtime_reason = "start limit hit".into();
     let h = hints(&f);
     assert!(h.contains("RUNTIME FAILED"));
     assert!(h.contains("not code") || h.contains("RUNTIME"));
+}
+
+#[test]
+fn unlinked_runtime_is_demoted_not_dominant() {
+    // A code symbol that shares a name with an unrelated systemd unit (the `shadow` bug).
+    let mut f = base();
+    f.exact_sym = true;
+    f.sym_kind = "field".into();
+    f.in_code = false; // a field, not a callable def
+    f.runtime_found = true;
+    f.runtime_linked = false; // repo declares no such binary/unit → homonym
+    f.runtime_state = "INACTIVE".into();
+    f.runtime_reason = "dead".into();
+    let h = hints(&f);
+    assert!(!h.contains("RUNTIME INACTIVE"), "unlinked runtime must NOT lead: {}", h);
+    assert!(h.to_lowercase().contains("homonym") || h.to_lowercase().contains("collision"));
+}
+
+#[test]
+fn near_miss_is_not_called_hallucination() {
+    // Query missed the exact name but real neighbours exist → suggest, never accuse.
+    let f = Facts {
+        name: "blur".into(),
+        in_code: false,
+        exact_sym: false,
+        related: vec!["blur_layer".into(), "blur_optimized".into()],
+        grep_hits: 12,
+        ..Default::default()
+    };
+    let h = hints(&f);
+    assert!(!h.to_lowercase().contains("hallucinat"), "near-miss must not accuse: {}", h);
+    assert!(h.contains("blur_layer"), "must surface the neighbours: {}", h);
+}
+
+#[test]
+fn field_symbol_steers_away_from_callers() {
+    let mut f = base();
+    f.in_code = false;
+    f.exact_sym = true;
+    f.sym_kind = "field".into();
+    let h = hints(&f);
+    assert!(h.contains("writes") || h.contains("refs"), "field → writes/refs, not callers: {}", h);
 }
 
 #[test]

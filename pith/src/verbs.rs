@@ -51,6 +51,14 @@ pub fn run_verify(pairs: &Files, args: &[String], opts: &Opts) -> i32 {
             let locs = query::locate_symbol(pairs, sym);
             if let Some(l) = locs.iter().find(|d| !d.is_proto).or_else(|| locs.first()) {
                 let ev = format!("{}:{}", l.path, l.start_line);
+                return ok(opts.json, "CONFIRMED", &format!("{} is defined", sym), &ev);
+            }
+            // Backstop: `locate_symbol` is function/type-scoped. Before calling a symbol
+            // hallucinated, check the BROAD index — a struct field / enum constant /
+            // macro / property is a real symbol too, just not a callable definition.
+            let syms = query::find_symbols(pairs, sym, true);
+            if let Some(s) = syms.first() {
+                let ev = format!("{}:{} ({})", s.path, s.line, friendly(&s.kind));
                 ok(opts.json, "CONFIRMED", &format!("{} is defined", sym), &ev)
             } else {
                 ok(opts.json, "REFUTED", &format!("{} is defined", sym), "no definition found — likely hallucinated")
@@ -117,6 +125,50 @@ pub fn run_verify(pairs: &Files, args: &[String], opts: &Opts) -> i32 {
 fn usage(msg: &str) -> i32 {
     eprintln!("pith {}", msg);
     2
+}
+
+/// Map a raw AST capture name to an agent-facing kind word.
+pub fn friendly(kind: &str) -> &str {
+    match kind {
+        "fn" => "function",
+        "proto" => "prototype",
+        "struct" | "union" | "enum" | "class" | "interface" | "trait" | "agg" => "type",
+        "typedef" | "td" => "typedef",
+        "macro" => "macro",
+        "field" => "field",
+        "enumconst" => "enum-const",
+        "const" => "const",
+        _ => "symbol",
+    }
+}
+
+// ── symbols ───────────────────────────────────────────────────────────────────
+
+/// `symbols <substr>` — every DEFINED symbol whose name contains the substring, with
+/// its kind and site. The "did you mean" surface: when an exact name misses, this shows
+/// the real neighbours (fields, macros, enum constants included) instead of a dead end.
+pub fn run_symbols(pairs: &Files, needle: &str, opts: &Opts) -> i32 {
+    let hits = query::find_symbols(pairs, needle, false);
+    if opts.count {
+        println!("{}", hits.len());
+        return if hits.is_empty() { 1 } else { 0 };
+    }
+    if hits.is_empty() {
+        eprintln!("pith symbols: no defined symbol name contains '{}'", needle);
+        return 1;
+    }
+    let shown = hits.len().min(opts.budget);
+    for h in hits.iter().take(shown) {
+        if opts.json {
+            println!(r#"{{"name":"{}","kind":"{}","at":"{}:{}"}}"#, h.name, friendly(&h.kind), h.path, h.line);
+        } else {
+            println!("{}\t{}\t{}:{}", h.name, friendly(&h.kind), h.path, h.line);
+        }
+    }
+    if hits.len() > shown {
+        println!("… +{} more (raise --budget)", hits.len() - shown);
+    }
+    0
 }
 
 // ── apply ───────────────────────────────────────────────────────────────────

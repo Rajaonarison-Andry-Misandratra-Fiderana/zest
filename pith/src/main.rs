@@ -41,6 +41,8 @@ COMMANDS
   SUBSTRATE VERBS (deterministic ground-truth, for agents)
     brief  <sym>                 ONE-CALL dossier: sig+doc, calls, callers, blast radius
                                  + test coverage — decide in one look, not five queries
+    symbols <substr>             every defined symbol whose name contains <substr>
+                                 (fns, types, macros, struct fields, enum constants)
     verify exists <sym>          is the symbol defined? (catch a hallucinated symbol)
     verify calls <a> <b>         does a directly call b?
     verify writes <sym>          is the symbol ever mutated?
@@ -155,9 +157,16 @@ fn main() {
     }
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
-    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief" | "dead" | "reachable") {
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym") {
         let pairs = walk::collect_pairs(Path::new("."), &opts);
         let code = match cmd_name.as_str() {
+            "symbols" | "sym" => match positional.first() {
+                Some(sub) => verbs::run_symbols(&pairs, sub, &opts),
+                None => {
+                    eprintln!("pith symbols <substr>");
+                    2
+                }
+            },
             "dead" => verbs::run_dead(&pairs, &opts),
             "reachable" => match positional.first() {
                 Some(sym) => verbs::run_reachable(&pairs, sym, &opts),
