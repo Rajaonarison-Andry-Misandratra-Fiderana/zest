@@ -90,7 +90,7 @@ exact for pith, magnus, and rind.
 ## Install
 
 ```sh
-git clone <this-repo> zest && cd zest
+git clone https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest && cd zest
 ./install.sh
 ```
 
