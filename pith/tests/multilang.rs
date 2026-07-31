@@ -137,6 +137,7 @@ class Mailer {
 }
 $cb = greet;
 call_user_func($cb);
+usort($arr, "greet");
 "#;
 
 #[test]
@@ -163,6 +164,8 @@ fn php_callers_method_and_dispatch() {
     let d = find(Lang::Php, "a.php", PHP, Cmd::Dispatch("greet".into()));
     assert!(lines(&d).contains(&11), "wiring: {:?}", lines(&d));
     assert!(!lines(&d).contains(&2), "not the def");
+    // string-name callback: usort($arr, "greet") on line 13 is wiring too
+    assert!(lines(&d).contains(&13), "string callback wiring: {:?}", lines(&d));
 }
 
 // ── Rust ───────────────────────────────────────────────────────────────────

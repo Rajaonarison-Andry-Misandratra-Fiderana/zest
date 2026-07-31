@@ -481,6 +481,16 @@ fn is_definition_name(n: Node, lang: Lang) -> bool {
 
 fn dispatch(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
     run_q(q, root, src, |m, query| {
+        // PHP string-name callback wiring: `schedule("on_tick")`. The `@str` capture is a
+        // string_content node whose text is the bare function name (no quotes) — surface it
+        // as a dispatch site so `dispatch` agrees with the reachability roots.
+        if let Some(s) = cap(m, query, "str") {
+            if text(s, src) == name {
+                let (line, col, t) = line_of(s, src);
+                hits.push(Hit::new(path, line, col, Kind::Dispatch, t));
+            }
+            return;
+        }
         let n = match cap(m, query, "id") {
             Some(n) => n,
             None => return,
@@ -840,6 +850,13 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
     // ones that match a function def (a conservative, keeps-alive filter).
     if let Some(rq) = refs_q {
         run_q(rq, root, bytes, |m, query| {
+            // A string literal's content (PHP `@str`): a dynamic-call / callback name
+            // candidate — `schedule("on_tick")`, `usort($a, "cmp")`, `$fn = "f"; $fn()`.
+            // Kept only if it names a defined function at merge, so this can't invent edges.
+            if let Some(s) = cap(m, query, "str") {
+                value_ids.insert(text(s, bytes).to_string());
+                return;
+            }
             let n = match cap(m, query, "id") {
                 Some(n) => n,
                 None => return,
