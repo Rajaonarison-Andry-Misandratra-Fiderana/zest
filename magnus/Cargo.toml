@@ -4,4 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "Decision board for AI agents: aggregates pith + rind into one mind-map + rule-derived DECIDE hints, so the agent connects facts to action in one read."
 
-# Zero dependencies — orchestrates the pith/rind CLIs and renders the board.
+# magnus links pith + rind as libraries and gathers in-process: ONE repo walk + ONE
+# cached call graph feeds the whole board, instead of spawning six pith subprocesses
+# that each re-walk and re-parse the tree. The board/hint layer stays a pure fn of Facts.
+[dependencies]
+pith = { path = "../pith" }
+rind = { path = "../rind" }
+rayon = "1"

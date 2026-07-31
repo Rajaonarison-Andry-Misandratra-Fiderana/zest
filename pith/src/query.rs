@@ -450,6 +450,35 @@ fn line_numbered(node: Node, src: &[u8]) -> String {
     out
 }
 
+/// True when `n` (a leaf identifier) is the NAME BEING DEFINED, not a value-use: a
+/// function/def name, a declarator, or the trailing name of a path-qualified definition
+/// (`Ret Class::m(){…}` in C++, `T::f` in Rust). Such a site is a definition, never
+/// callback wiring — so `dispatch` and the reachability-root collector both skip it.
+fn is_definition_name(n: Node, lang: Lang) -> bool {
+    let p = match n.parent() {
+        Some(p) => p,
+        None => return false,
+    };
+    if lang.is_def_kind(p.kind()) && p.child_by_field_name("name").map(|c| c.id()) == Some(n.id()) {
+        return true;
+    }
+    if matches!(p.kind(), "function_declarator" | "init_declarator" | "variable_declarator")
+        && p.child_by_field_name("declarator").or_else(|| p.child_by_field_name("name")).map(|c| c.id()) == Some(n.id())
+    {
+        return true;
+    }
+    // Path-qualified definition name: parent is a qualified/scoped identifier that is
+    // itself the declarator of a function_declarator (an out-of-line method definition).
+    if matches!(p.kind(), "qualified_identifier" | "scoped_identifier")
+        && p.child_by_field_name("name").map(|c| c.id()) == Some(n.id())
+    {
+        if let Some(gp) = p.parent() {
+            return gp.kind() == "function_declarator" && gp.child_by_field_name("declarator").map(|c| c.id()) == Some(p.id());
+        }
+    }
+    false
+}
+
 fn dispatch(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>) {
     run_q(q, root, src, |m, query| {
         let n = match cap(m, query, "id") {
@@ -460,18 +489,8 @@ fn dispatch(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &st
             return;
         }
         // Reject F where it is CALLED (direct call), or is the definition's own name.
-        if lang.is_callee(n) {
+        if lang.is_callee(n) || is_definition_name(n, lang) {
             return;
-        }
-        if let Some(p) = n.parent() {
-            if lang.is_def_kind(p.kind()) && p.child_by_field_name("name").map(|c| c.id()) == Some(n.id()) {
-                return;
-            }
-            if matches!(p.kind(), "function_declarator" | "init_declarator" | "variable_declarator")
-                && p.child_by_field_name("declarator").or_else(|| p.child_by_field_name("name")).map(|c| c.id()) == Some(n.id())
-            {
-                return;
-            }
         }
         let (line, col, t) = line_of(n, src);
         // Designated/keyed initializer → surface the field being wired.
@@ -517,51 +536,56 @@ pub fn locate_symbol(files: &[(String, String, Lang)], name: &str) -> Vec<DefLoc
         }
     }
     let leaf = leaf_token(name);
-    let mut out = Vec::new();
-    for (label, src, lang) in files {
-        // Same substring pre-gate as search: a definition of `name` must contain its
-        // leaf token literally — skip the parse otherwise.
-        if !leaf.is_empty() && !src.contains(leaf) {
-            continue;
-        }
-        let bytes = src.as_bytes();
-        let dq = match defs_qs.get(lang) {
-            Some(q) => q,
-            None => continue,
-        };
-        let tree = match parse_with(*lang, src) {
-            Some(t) => t,
-            None => continue,
-        };
-        run_q(dq, tree.root_node(), bytes, |m, query| {
-            let decl = match cap(m, query, "decl") {
-                Some(n) => n,
-                None => return,
-            };
-            let got = match base_ident(decl, bytes, *lang) {
-                Some((_, s)) => s,
-                None => return,
-            };
-            if got != name {
-                return;
+    // Parse in parallel; each file yields its own DefLoc list, then flatten + sort.
+    let mut out: Vec<DefLoc> = files
+        .par_iter()
+        .flat_map_iter(|(label, src, lang)| {
+            let mut local: Vec<DefLoc> = Vec::new();
+            // Same substring pre-gate as search: a definition of `name` must contain its
+            // leaf token literally — skip the parse otherwise.
+            if !leaf.is_empty() && !src.contains(leaf) {
+                return local.into_iter();
             }
-            let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
-            let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
-            let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
-            let body = outer.child_by_field_name("body").map(|b| (b.start_byte(), b.end_byte()));
-            out.push(DefLoc {
-                path: label.clone(),
-                start_byte: outer.start_byte(),
-                end_byte: outer.end_byte(),
-                body,
-                start_line: outer.start_position().row + 1,
-                end_line: outer.end_position().row + 1,
-                is_proto,
+            let bytes = src.as_bytes();
+            let dq = match defs_qs.get(lang) {
+                Some(q) => q,
+                None => return local.into_iter(),
+            };
+            let tree = match parse_with(*lang, src) {
+                Some(t) => t,
+                None => return local.into_iter(),
+            };
+            run_q(dq, tree.root_node(), bytes, |m, query| {
+                let decl = match cap(m, query, "decl") {
+                    Some(n) => n,
+                    None => return,
+                };
+                let got = match base_ident(decl, bytes, *lang) {
+                    Some((_, s)) => s,
+                    None => return,
+                };
+                if got != name {
+                    return;
+                }
+                let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
+                let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+                let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
+                let body = outer.child_by_field_name("body").map(|b| (b.start_byte(), b.end_byte()));
+                local.push(DefLoc {
+                    path: label.clone(),
+                    start_byte: outer.start_byte(),
+                    end_byte: outer.end_byte(),
+                    body,
+                    start_line: outer.start_position().row + 1,
+                    end_line: outer.end_position().row + 1,
+                    is_proto,
+                });
             });
-        });
-    }
-    // Real definitions before prototypes.
-    out.sort_by_key(|d| d.is_proto);
+            local.into_iter()
+        })
+        .collect();
+    // Real definitions before prototypes; then by site for a deterministic order.
+    out.sort_by(|a, b| a.is_proto.cmp(&b.is_proto).then_with(|| a.path.cmp(&b.path)).then_with(|| a.start_line.cmp(&b.start_line)));
     out
 }
 
@@ -588,48 +612,55 @@ pub fn find_symbols(files: &[(String, String, Lang)], needle: &str, exact: bool)
         }
     }
     let leaf = leaf_token(needle);
-    let mut out: Vec<SymHit> = Vec::new();
-    let mut seen: HashSet<(String, String, usize)> = HashSet::new();
-    for (label, src, lang) in files {
-        // Substring pre-gate: any matching symbol name must contain the leaf literally.
-        if !leaf.is_empty() && !src.contains(leaf) {
-            continue;
-        }
-        let q = match qs.get(lang) {
-            Some(q) => q,
-            None => continue,
-        };
-        let tree = match parse_with(*lang, src) {
-            Some(t) => t,
-            None => continue,
-        };
-        let bytes = src.as_bytes();
-        run_q(q, tree.root_node(), bytes, |m, query| {
-            let decl = match cap(m, query, "decl") {
-                Some(n) => n,
-                None => return,
-            };
-            let got = match base_ident(decl, bytes, *lang) {
-                Some((_, s)) => s,
-                None => return,
-            };
-            let hit = if exact { got == needle } else { got.contains(needle) };
-            if !hit {
-                return;
+    // Parse + match files in parallel (the expensive part), each producing its own hits
+    // with a local dedup; collisions only occur within a file (same name+line twice), so
+    // no shared state is needed. Flatten, then sort for a deterministic result.
+    let mut out: Vec<SymHit> = files
+        .par_iter()
+        .flat_map_iter(|(label, src, lang)| {
+            let mut local: Vec<SymHit> = Vec::new();
+            // Substring pre-gate: any matching symbol name must contain the leaf literally.
+            if !leaf.is_empty() && !src.contains(leaf) {
+                return local.into_iter();
             }
-            let kind = m
-                .captures
-                .iter()
-                .find(|c| query.capture_names()[c.index as usize] != "decl")
-                .map(|c| query.capture_names()[c.index as usize])
-                .unwrap_or("symbol")
-                .to_string();
-            let line = decl.start_position().row + 1;
-            if seen.insert((got.clone(), label.clone(), line)) {
-                out.push(SymHit { name: got, kind, path: label.clone(), line });
-            }
-        });
-    }
+            let q = match qs.get(lang) {
+                Some(q) => q,
+                None => return local.into_iter(),
+            };
+            let tree = match parse_with(*lang, src) {
+                Some(t) => t,
+                None => return local.into_iter(),
+            };
+            let bytes = src.as_bytes();
+            let mut seen: HashSet<(String, usize)> = HashSet::new();
+            run_q(q, tree.root_node(), bytes, |m, query| {
+                let decl = match cap(m, query, "decl") {
+                    Some(n) => n,
+                    None => return,
+                };
+                let got = match base_ident(decl, bytes, *lang) {
+                    Some((_, s)) => s,
+                    None => return,
+                };
+                let hit = if exact { got == needle } else { got.contains(needle) };
+                if !hit {
+                    return;
+                }
+                let kind = m
+                    .captures
+                    .iter()
+                    .find(|c| query.capture_names()[c.index as usize] != "decl")
+                    .map(|c| query.capture_names()[c.index as usize])
+                    .unwrap_or("symbol")
+                    .to_string();
+                let line = decl.start_position().row + 1;
+                if seen.insert((got.clone(), line)) {
+                    local.push(SymHit { name: got, kind, path: label.clone(), line });
+                }
+            });
+            local.into_iter()
+        })
+        .collect();
     // Exact matches first, then by name / site — deterministic ordering.
     out.sort_by(|a, b| {
         (a.name != needle)
@@ -661,6 +692,12 @@ pub struct Graph {
     /// pointer) — reachability roots, since the event loop / caller of the pointer can
     /// invoke them without a direct call edge.
     value_referenced: HashSet<String>,
+    /// Defined functions an explicit-visibility language marks as public API (`pub fn` in
+    /// Rust, `export …` in JS/TS). Reachability roots: a library has no `main`, so its
+    /// public surface is where reachability starts — without this, every exported function
+    /// of a library reads as dead. NOT applied to C/C++/PHP, where external linkage is the
+    /// default rather than a deliberate API marker.
+    exported: HashSet<String>,
 }
 
 fn is_test_context(label: &str, fname: &str) -> bool {
@@ -707,17 +744,24 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
         .collect();
 
     // Rebuild + persist the cache from exactly this run's files (prunes stale entries).
+    // Only write when the content-hash set actually changed vs what we loaded — on a pure
+    // repeat query (all cache hits, same files) the on-disk cache is already correct, so
+    // we skip serialising + rewriting every entry. Saves the dominant cost of a warm run.
     let mut fresh = HashMap::new();
     for (_, h, e) in &partials {
         fresh.entry(*h).or_insert_with(|| e.clone());
     }
-    crate::cache::save(&fresh);
+    let changed = fresh.len() != cached.len() || fresh.keys().any(|k| !cached.contains_key(k));
+    if changed {
+        crate::cache::save(&fresh);
+    }
 
     // Deterministic sequential merge (files order preserved by collect()). is_test is
     // applied here from the LABEL (path), not cached.
     let mut g = Graph::default();
     let mut all_value_ids: HashSet<String> = HashSet::new();
-    for (label, _h, (defs, edges, value_ids)) in partials {
+    let mut all_exported: HashSet<String> = HashSet::new();
+    for (label, _h, (defs, edges, value_ids, exported)) in partials {
         for (name, line) in defs {
             g.defs.entry(name.clone()).or_insert((label.clone(), line));
             if is_test_context(&label, &name) {
@@ -729,9 +773,12 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
             g.redges.entry(callee).or_default().insert(caller);
         }
         all_value_ids.extend(value_ids);
+        all_exported.extend(exported);
     }
     // A value-used identifier that names a defined function is a callback root.
     g.value_referenced = all_value_ids.into_iter().filter(|id| g.defs.contains_key(id)).collect();
+    // An exported name that resolves to a defined symbol is a public-API root.
+    g.exported = all_exported.into_iter().filter(|id| g.defs.contains_key(id)).collect();
     g
 }
 
@@ -742,10 +789,11 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
     let bytes = src.as_bytes();
     let mut defs = Vec::new();
     let mut edges = Vec::new();
+    let mut exported: Vec<String> = Vec::new();
     let mut value_ids: HashSet<String> = HashSet::new();
     let tree = match parse_with(lang, src) {
         Some(t) => t,
-        None => return (defs, edges, Vec::new()),
+        None => return (defs, edges, Vec::new(), Vec::new()),
     };
     let root = tree.root_node();
     let mut funcs: Vec<(usize, usize, String)> = Vec::new();
@@ -757,6 +805,9 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
             };
             if let Some(decl) = cap(m, query, "decl") {
                 if let Some((_, name)) = base_ident(decl, bytes, lang) {
+                    if is_exported(fn_node, lang) {
+                        exported.push(name.clone());
+                    }
                     defs.push((name.clone(), decl.start_position().row + 1));
                     funcs.push((fn_node.start_byte(), fn_node.end_byte(), name));
                 }
@@ -793,23 +844,37 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
                 Some(n) => n,
                 None => return,
             };
-            if !lang.is_leaf(n.kind()) || lang.is_callee(n) {
+            if !lang.is_leaf(n.kind()) || lang.is_callee(n) || is_definition_name(n, lang) {
                 return;
-            }
-            if let Some(p) = n.parent() {
-                if lang.is_def_kind(p.kind()) && p.child_by_field_name("name").map(|c| c.id()) == Some(n.id()) {
-                    return;
-                }
-                if matches!(p.kind(), "function_declarator" | "init_declarator" | "variable_declarator")
-                    && p.child_by_field_name("declarator").or_else(|| p.child_by_field_name("name")).map(|c| c.id()) == Some(n.id())
-                {
-                    return;
-                }
             }
             value_ids.insert(text(n, bytes).to_string());
         });
     }
-    (defs, edges, value_ids.into_iter().collect())
+    (defs, edges, value_ids.into_iter().collect(), exported)
+}
+
+/// Is this definition public API in an explicit-visibility language? Rust: the
+/// `function_item` (free fn OR `impl` method) carries a `visibility_modifier` child
+/// (`pub`, `pub(crate)`, …). JS/TS: the definition sits under an `export_statement`
+/// somewhere up the tree — covers `export function`, `export const f = …`, and methods of
+/// an `export class`. C/C++/PHP always return false: external linkage is their default,
+/// not a deliberate API marker, so `dead` stays useful for finding unused non-static
+/// functions in an application.
+fn is_exported(fn_node: Node, lang: Lang) -> bool {
+    match lang {
+        Lang::Rust => fn_node.children(&mut fn_node.walk()).any(|c| c.kind() == "visibility_modifier"),
+        Lang::Js | Lang::Ts | Lang::Tsx => {
+            let mut n = Some(fn_node);
+            while let Some(cur) = n {
+                if cur.kind() == "export_statement" {
+                    return true;
+                }
+                n = cur.parent();
+            }
+            false
+        }
+        Lang::C | Lang::Cpp | Lang::Php => false,
+    }
 }
 
 impl Graph {
@@ -880,11 +945,15 @@ impl Graph {
     }
 
     /// The reachability roots: `main`, every callback-wired function (used as a value),
-    /// every test function, plus any caller-supplied extras. Test functions are roots so
-    /// test-only helpers aren't reported dead.
+    /// every exported public-API symbol (`pub`/`export`), every test function, plus any
+    /// caller-supplied extras. Test functions are roots so test-only helpers aren't
+    /// reported dead; exported symbols are roots so a library's public surface isn't.
     fn roots(&self, extra: &[String]) -> HashSet<String> {
         let mut r: HashSet<String> = self.value_referenced.clone();
         r.insert("main".to_string());
+        for e in &self.exported {
+            r.insert(e.clone());
+        }
         for t in &self.tests {
             r.insert(t.clone());
         }
@@ -933,7 +1002,7 @@ impl Graph {
     }
 
     pub fn is_root(&self, name: &str) -> bool {
-        name == "main" || self.value_referenced.contains(name) || self.tests.contains(name)
+        name == "main" || self.value_referenced.contains(name) || self.exported.contains(name) || self.tests.contains(name)
     }
 
     /// Functions `name` calls, as (callee, path, call-site line).

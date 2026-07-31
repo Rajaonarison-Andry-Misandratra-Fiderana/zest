@@ -13,6 +13,8 @@ use tree_sitter::{Language, Node};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Lang {
     C,
+    Cpp,
+    Rust,
     Js,
     Ts,
     Tsx,
@@ -23,12 +25,17 @@ use Lang::*;
 
 impl Lang {
     /// Every supported language — used to precompile query packs up front.
-    pub const ALL: [Lang; 5] = [C, Js, Ts, Tsx, Php];
+    pub const ALL: [Lang; 7] = [C, Cpp, Rust, Js, Ts, Tsx, Php];
 
     /// Detect the language from a file extension. None → not a supported source file.
+    /// `.c`/`.h` stay C (C-first, and the C grammar is what the C tests pin); the
+    /// idiomatic C++ extensions get the real C++ grammar (classes / namespaces /
+    /// templates / `::`), which the C grammar cannot see.
     pub fn from_path(p: &Path) -> Option<Lang> {
         match p.extension().and_then(|e| e.to_str())? {
-            "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Some(C),
+            "c" | "h" => Some(C),
+            "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" => Some(Cpp),
+            "rs" => Some(Rust),
             "js" | "jsx" | "mjs" | "cjs" => Some(Js),
             "ts" | "mts" | "cts" => Some(Ts),
             "tsx" => Some(Tsx),
@@ -39,7 +46,9 @@ impl Lang {
 
     /// File extensions pith walks, across all languages.
     pub const EXTS: &'static [&'static str] = &[
-        "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", // C/C++
+        "c", "h", // C
+        "cc", "cpp", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp", "tpp", // C++
+        "rs", // Rust
         "js", "jsx", "mjs", "cjs", // JavaScript
         "ts", "mts", "cts", "tsx", // TypeScript
         "php", "phtml", // PHP
@@ -48,6 +57,8 @@ impl Lang {
     pub fn ts_language(self) -> Language {
         match self {
             C => tree_sitter_c::language(),
+            Cpp => tree_sitter_cpp::language(),
+            Rust => tree_sitter_rust::language(),
             Js => tree_sitter_javascript::language(),
             Ts => tree_sitter_typescript::language_typescript(),
             Tsx => tree_sitter_typescript::language_tsx(),
@@ -60,6 +71,8 @@ impl Lang {
     pub fn defs_q(self) -> &'static str {
         match self {
             C => DEFS_C,
+            Cpp => DEFS_CPP,
+            Rust => DEFS_RUST,
             Js => DEFS_JS,
             Ts | Tsx => DEFS_TS,
             Php => DEFS_PHP,
@@ -68,6 +81,8 @@ impl Lang {
     pub fn refs_q(self) -> &'static str {
         match self {
             C => REFS_C,
+            Cpp => REFS_CPP,
+            Rust => REFS_RUST,
             Js => REFS_JS,
             Ts | Tsx => REFS_TS,
             Php => REFS_PHP,
@@ -76,6 +91,8 @@ impl Lang {
     pub fn calls_q(self) -> &'static str {
         match self {
             C => CALLS_C,
+            Cpp => CALLS_CPP,
+            Rust => CALLS_RUST,
             Js | Ts | Tsx => CALLS_JS,
             Php => CALLS_PHP,
         }
@@ -83,6 +100,8 @@ impl Lang {
     pub fn writes_q(self) -> &'static str {
         match self {
             C => WRITES_C,
+            Cpp => WRITES_C,
+            Rust => WRITES_RUST,
             Js | Ts | Tsx => WRITES_JS,
             Php => WRITES_PHP,
         }
@@ -90,6 +109,8 @@ impl Lang {
     pub fn members_q(self) -> &'static str {
         match self {
             C => MEMBERS_C,
+            Cpp => MEMBERS_CPP,
+            Rust => MEMBERS_RUST,
             Js => MEMBERS_JS,
             Ts | Tsx => MEMBERS_TS,
             Php => MEMBERS_PHP,
@@ -103,6 +124,8 @@ impl Lang {
     pub fn symbols_q(self) -> &'static str {
         match self {
             C => SYMBOLS_C,
+            Cpp => SYMBOLS_CPP,
+            Rust => SYMBOLS_RUST,
             Js => SYMBOLS_JS,
             Ts | Tsx => SYMBOLS_TS,
             Php => SYMBOLS_PHP,
@@ -115,6 +138,8 @@ impl Lang {
     pub fn is_leaf(self, kind: &str) -> bool {
         match self {
             C => matches!(kind, "identifier" | "field_identifier" | "type_identifier"),
+            Cpp => matches!(kind, "identifier" | "field_identifier" | "type_identifier" | "namespace_identifier"),
+            Rust => matches!(kind, "identifier" | "field_identifier" | "type_identifier"),
             Js => matches!(kind, "identifier" | "property_identifier" | "shorthand_property_identifier"),
             Ts | Tsx => matches!(
                 kind,
@@ -130,6 +155,19 @@ impl Lang {
     pub fn member_field<'a>(self, n: Node<'a>) -> Option<Node<'a>> {
         match self {
             C => (n.kind() == "field_expression").then(|| n.child_by_field_name("field")).flatten(),
+            // C++: `a.b`/`a->b` (field_expression) and `A::b` (qualified_identifier) both
+            // resolve to the trailing name — so `ns::foo()` attributes to `foo`.
+            Cpp => match n.kind() {
+                "field_expression" => n.child_by_field_name("field"),
+                "qualified_identifier" => n.child_by_field_name("name"),
+                _ => None,
+            },
+            // Rust: `a.b` (field_expression) and `A::b` (scoped_identifier) → trailing name.
+            Rust => match n.kind() {
+                "field_expression" => n.child_by_field_name("field"),
+                "scoped_identifier" => n.child_by_field_name("name"),
+                _ => None,
+            },
             Js | Ts | Tsx => {
                 (n.kind() == "member_expression").then(|| n.child_by_field_name("property")).flatten()
             }
@@ -150,7 +188,10 @@ impl Lang {
                 | "pointer_declarator"
                 | "array_declarator"
                 | "parenthesized_declarator"
+                | "reference_declarator" // C++ `int& x`
+                | "structured_binding_declarator" // C++ `auto [a,b]`
                 | "pointer_expression"
+                | "reference_expression" // Rust `&x`
                 | "subscript_expression"
                 | "parenthesized_expression"
                 | "init_declarator"
@@ -162,6 +203,8 @@ impl Lang {
     pub fn is_def_kind(self, kind: &str) -> bool {
         match self {
             C => kind == "function_definition",
+            Cpp => matches!(kind, "function_definition" | "lambda_expression"),
+            Rust => matches!(kind, "function_item" | "function_signature_item" | "closure_expression"),
             Js | Ts | Tsx => matches!(
                 kind,
                 "function_declaration"
@@ -178,6 +221,8 @@ impl Lang {
     pub fn is_member_child(self, kind: &str) -> bool {
         match self {
             C => kind == "field_declaration",
+            Cpp => matches!(kind, "field_declaration" | "function_definition" | "declaration"),
+            Rust => matches!(kind, "field_declaration" | "enum_variant" | "function_item" | "function_signature_item" | "const_item"),
             Js => matches!(kind, "method_definition" | "field_definition"),
             Ts | Tsx => matches!(
                 kind,
@@ -201,6 +246,26 @@ impl Lang {
         let is = |field: &str| p.child_by_field_name(field).map(|c| c.id()) == Some(n.id());
         match self {
             C | Js | Ts | Tsx => p.kind() == "call_expression" && is("function"),
+            // C++/Rust: direct `f()`; a macro invocation `m!()` (Rust); OR `n` is the
+            // trailing name of a qualified/member function node (`A::f()`, `x.f()`) that
+            // is itself the thing being called — walk one level up to confirm.
+            Cpp | Rust => {
+                if p.kind() == "call_expression" && is("function") {
+                    return true;
+                }
+                if self == Rust && p.kind() == "macro_invocation" && is("macro") {
+                    return true;
+                }
+                let holder = matches!(p.kind(), "qualified_identifier" | "scoped_identifier" | "field_expression");
+                let field = if p.kind() == "field_expression" { "field" } else { "name" };
+                if holder && p.child_by_field_name(field).map(|c| c.id()) == Some(n.id()) {
+                    if let Some(gp) = p.parent() {
+                        return gp.kind() == "call_expression"
+                            && gp.child_by_field_name("function").map(|c| c.id()) == Some(p.id());
+                    }
+                }
+                false
+            }
             Php => {
                 (p.kind() == "function_call_expression" && is("function"))
                     || (matches!(p.kind(), "member_call_expression" | "scoped_call_expression") && is("name"))
@@ -361,4 +426,104 @@ const SYMBOLS_PHP: &str = r#"
     (enum_declaration name: (name) @decl) @enum
     (property_element (variable_name (name) @decl)) @field
     (const_element (name) @decl) @const
+"#;
+
+// ── C++ (tree-sitter-cpp: a superset of C) ──────────────────────────────────
+// Reuses the C shapes (function_definition / struct / union / enum / typedef / macro)
+// and adds the constructs the C grammar can't see: classes, namespaces, and — via
+// `member_field` on `qualified_identifier` — out-of-line methods `Ret Class::m(){…}`.
+
+const DEFS_CPP: &str = r#"
+    (function_definition declarator: (_) @decl) @fn
+    (declaration declarator: (function_declarator declarator: (_) @decl)) @proto
+    (field_declaration declarator: (function_declarator declarator: (_) @decl)) @proto
+    (struct_specifier name: (type_identifier) @decl) @agg
+    (union_specifier name: (type_identifier) @decl) @agg
+    (class_specifier name: (type_identifier) @decl) @agg
+    (enum_specifier name: (type_identifier) @decl) @agg
+    (type_definition declarator: (_) @decl) @td
+    (alias_declaration name: (type_identifier) @decl) @td
+    (preproc_def name: (identifier) @decl) @macro
+    (preproc_function_def name: (identifier) @decl) @macro
+    (namespace_definition name: (namespace_identifier) @decl) @agg
+"#;
+const REFS_CPP: &str = r#"
+    (identifier) @id
+    (field_identifier) @id
+    (type_identifier) @id
+    (namespace_identifier) @id
+"#;
+const CALLS_CPP: &str = r#"(call_expression function: (_) @fn arguments: (argument_list) @args) @call"#;
+const MEMBERS_CPP: &str = r#"
+    (struct_specifier name: (type_identifier) @n body: (field_declaration_list) @body)
+    (union_specifier  name: (type_identifier) @n body: (field_declaration_list) @body)
+    (class_specifier  name: (type_identifier) @n body: (field_declaration_list) @body)
+"#;
+const SYMBOLS_CPP: &str = r#"
+    (function_definition declarator: (_) @decl) @fn
+    (declaration declarator: (function_declarator declarator: (_) @decl)) @proto
+    (struct_specifier name: (type_identifier) @decl) @struct
+    (union_specifier name: (type_identifier) @decl) @union
+    (class_specifier name: (type_identifier) @decl) @class
+    (enum_specifier name: (type_identifier) @decl) @enum
+    (type_definition declarator: (_) @decl) @typedef
+    (alias_declaration name: (type_identifier) @decl) @typedef
+    (preproc_def name: (identifier) @decl) @macro
+    (preproc_function_def name: (identifier) @decl) @macro
+    (namespace_definition name: (namespace_identifier) @decl) @namespace
+    (field_declaration declarator: (_) @decl) @field
+    (enumerator name: (identifier) @decl) @enumconst
+"#;
+
+// ── Rust (tree-sitter-rust) ─────────────────────────────────────────────────
+// Functions live in `function_item` (free, and inside `impl`/`trait` bodies); methods
+// resolve through `scoped_identifier` (`T::f`) and `field_expression` (`x.f`) via
+// `member_field`. Macro calls (`m!()`) are edges too.
+
+const DEFS_RUST: &str = r#"
+    (function_item name: (identifier) @decl) @fn
+    (function_signature_item name: (identifier) @decl) @proto
+    (struct_item name: (type_identifier) @decl) @agg
+    (union_item name: (type_identifier) @decl) @agg
+    (enum_item name: (type_identifier) @decl) @agg
+    (trait_item name: (type_identifier) @decl) @agg
+    (type_item name: (type_identifier) @decl) @td
+    (const_item name: (identifier) @decl) @const
+    (static_item name: (identifier) @decl) @const
+    (macro_definition name: (identifier) @decl) @macro
+    (mod_item name: (identifier) @decl) @agg
+"#;
+const REFS_RUST: &str = r#"
+    (identifier) @id
+    (field_identifier) @id
+    (type_identifier) @id
+"#;
+const CALLS_RUST: &str = r#"
+    (call_expression function: (_) @fn arguments: (arguments) @args) @call
+    (macro_invocation macro: (_) @fn (token_tree) @args) @call
+"#;
+const WRITES_RUST: &str = r#"
+    (assignment_expression left: (_) @lhs) @w
+    (compound_assignment_expr left: (_) @lhs) @w
+"#;
+const MEMBERS_RUST: &str = r#"
+    (struct_item name: (type_identifier) @n body: (field_declaration_list) @body)
+    (union_item  name: (type_identifier) @n body: (field_declaration_list) @body)
+    (enum_item   name: (type_identifier) @n body: (enum_variant_list) @body)
+    (trait_item  name: (type_identifier) @n body: (declaration_list) @body)
+"#;
+const SYMBOLS_RUST: &str = r#"
+    (function_item name: (identifier) @decl) @fn
+    (function_signature_item name: (identifier) @decl) @proto
+    (struct_item name: (type_identifier) @decl) @struct
+    (union_item name: (type_identifier) @decl) @union
+    (enum_item name: (type_identifier) @decl) @enum
+    (trait_item name: (type_identifier) @decl) @trait
+    (type_item name: (type_identifier) @decl) @typedef
+    (const_item name: (identifier) @decl) @const
+    (static_item name: (identifier) @decl) @const
+    (macro_definition name: (identifier) @decl) @macro
+    (mod_item name: (identifier) @decl) @namespace
+    (field_declaration name: (field_identifier) @decl) @field
+    (enum_variant name: (identifier) @decl) @enumconst
 "#;

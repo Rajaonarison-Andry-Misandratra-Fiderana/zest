@@ -1,85 +1,161 @@
-//! The only impure layer: run pith + rind and parse their text into Facts. Kept thin
-//! so the board/hint logic stays a pure function of Facts (testable offline).
+//! The only impure layer: gather the code + runtime facts, in-process. magnus links
+//! pith and rind as libraries, so a magnus call is ONE repo walk + ONE cached call
+//! graph — not six pith subprocesses each re-walking and re-parsing the tree. The
+//! board/hint logic downstream stays a pure function of `Facts` (testable offline).
 
 use crate::Facts;
+use pith::model::Opts;
+use pith::query::{self, Cmd};
+use pith::{verbs, walk};
+use rayon::prelude::*;
+use rind::probe::State;
+use std::path::Path;
 use std::process::Command;
-
-fn sh(cmd: &str, args: &[&str]) -> String {
-    Command::new(cmd)
-        .args(args)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
-}
 
 pub fn gather(name: &str, with_runtime: bool) -> Facts {
     let mut f = Facts { name: name.to_string(), ..Default::default() };
 
-    // Run every probe concurrently — magnus's wall time is the slowest single tool
-    // (brief), not the sum of four. Each is an independent subprocess.
-    let n = name.to_string();
-    let (n1, n2, n3, n5) = (n.clone(), n.clone(), n.clone(), n.clone());
-    let (n6, n7) = (n.clone(), n.clone());
-    let t_brief = std::thread::spawn(move || sh("pith", &["brief", &n1]));
-    let t_hist = std::thread::spawn(move || sh("pith", &["history", &n2]));
-    let t_disp = std::thread::spawn(move || sh("pith", &["dispatch", &n3, "--count"]));
-    let t_reach = std::thread::spawn(move || sh("pith", &["reachable", &n5]));
-    // Broad symbol index + literal text count — the false-negative backstop. These let
-    // the board tell "hallucinated" apart from "real field / near-miss / config key".
-    let t_sym = std::thread::spawn(move || sh("pith", &["symbols", &n6]));
-    let t_grep = std::thread::spawn(move || sh("pith", &["grep", &n7, "--count"]));
-    let t_rind = if with_runtime {
-        let n4 = n.clone();
-        Some(std::thread::spawn(move || sh("rind", &["why", &n4])))
+    // Runtime probe runs concurrently — it's an independent shell-out (systemctl/proc),
+    // so it overlaps the code work for free.
+    let rt = if with_runtime {
+        let n = name.to_string();
+        Some(std::thread::spawn(move || rind::probe::gather(&n, 0)))
     } else {
         None
     };
 
-    parse_brief(&t_brief.join().unwrap_or_default(), &mut f);
-    parse_history(&t_hist.join().unwrap_or_default(), &mut f);
-    f.dispatch_sites = t_disp.join().unwrap_or_default().trim().parse().unwrap_or(0);
-    parse_symbols(&t_sym.join().unwrap_or_default(), name, &mut f);
-    f.grep_hits = t_grep.join().unwrap_or_default().trim().parse().unwrap_or(0);
-    let reach = t_reach.join().unwrap_or_default();
-    f.reachable = if reach.starts_with("REACHABLE") {
-        Some(true)
-    } else if reach.starts_with("UNREACHABLE") {
-        Some(false)
+    let opts = Opts::default();
+    // ONE walk + read of the tree; every code fact below is derived from this.
+    let pairs = walk::collect_pairs(Path::new("."), &opts);
+
+    // ONE call-graph build (content-hash cached, parallel) — the expensive pass, shared
+    // by callees/callers/blast/reachable instead of being redone per subprocess.
+    let g = query::build_graph(&pairs);
+
+    // Literal text occurrences (config keys, comments, filenames) — the false-negative
+    // backstop's cheap half. Counts lines containing the token, matching `pith grep
+    // --count`. No parse: a plain substring scan over the already-read sources.
+    f.grep_hits = pairs.iter().map(|(_, src, _)| src.lines().filter(|l| l.contains(name)).count()).sum();
+
+    let present = present_langs(&pairs);
+    if let Some((def_path, def_line)) = g.def_site(name).cloned() {
+        // A callable function/method: callers/blast/reachable/dead all apply.
+        f.in_code = true;
+        f.exact_sym = true;
+        f.sym_kind = "function".into();
+        f.calls = g.callees(name).into_iter().map(|(n, _, _)| n).collect();
+        f.callers = g.callers(name).into_iter().map(|(n, p, l)| format!("{} ({}:{})", n, p, l)).collect();
+        let (impact, covered) = g.impact(name);
+        f.blast = impact.len();
+        f.depth = impact.iter().map(|(_, d)| *d).max().unwrap_or(0);
+        f.tested = covered;
+        f.reachable = Some(g.is_reachable(name, &opts.roots));
+
+        // Homonym count: how many distinct definitions share this name across the tree.
+        // The graph is name-resolved (not scope-resolved), so when >1 exists the CALLERS /
+        // CALLS / BLAST above are a UNION over all of them — surface it so the agent
+        // disambiguates rather than trusting a merged board.
+        let all_defs = query::locate_symbol(&pairs, name);
+        let mut sites: Vec<(String, usize)> = all_defs.iter().filter(|d| !d.is_proto).map(|d| (d.path.clone(), d.start_line)).collect();
+        sites.sort();
+        sites.dedup();
+        f.homonyms = sites.len();
+
+        // Signature + doc, exactly as `pith brief` chooses it: scan the (gated) files,
+        // prefer a real-definition hit, but keep scanning until one carries a doc-comment
+        // — so a doc that lives on the header prototype (not the .c definition) is shown.
+        // The site reported is that sig hit's site, falling back to the graph def site.
+        let sig_prep = query::prepare_for(Cmd::Sig(name.to_string()), &present);
+        let mut sig_hit: Option<(String, usize, String, Option<String>)> = None;
+        for (label, src, lang) in &pairs {
+            for h in query::search_file(label, src, *lang, &sig_prep, &opts) {
+                let take = (h.path.clone(), h.line, h.text.clone(), h.extra.clone());
+                if h.rank == 0 {
+                    sig_hit = Some(take);
+                    break;
+                }
+                sig_hit.get_or_insert(take);
+            }
+            if sig_hit.as_ref().map(|s| s.3.is_some()).unwrap_or(false) {
+                break;
+            }
+        }
+        f.site = sig_hit.as_ref().map(|s| format!("{}:{}", s.0, s.1)).unwrap_or_else(|| format!("{}:{}", def_path, def_line));
+        if let Some((_, _, text, doc)) = &sig_hit {
+            f.sig = text.clone();
+            if let Some(d) = doc {
+                f.doc = d.trim().trim_start_matches("/*").trim().to_string();
+            }
+        }
+
+        // Callback wiring: sites where the name is used AS A VALUE (function pointer /
+        // ops-table entry) — the indirect callers `callers` can't see. One parallel pass.
+        let dprep = query::prepare_for(Cmd::Dispatch(name.to_string()), &present);
+        f.dispatch_sites = pairs.par_iter().map(|(l, s, lang)| query::search_file(l, s, *lang, &dprep, &opts).len()).sum();
+
+        // Last change: locate the symbol in its ONE defining file (for the exact line
+        // range) and git-log -L that range — no whole-tree re-parse.
+        if let Some(pair) = pairs.iter().find(|(l, _, _)| *l == def_path) {
+            let locs = query::locate_symbol(std::slice::from_ref(pair), name);
+            if let Some(loc) = locs.iter().find(|d| !d.is_proto).or_else(|| locs.first()) {
+                f.last_change = last_change(&loc.path, loc.start_line, loc.end_line);
+            }
+        }
+        // Habitual coupling: the top files that move in the same commits as this one — the
+        // "if I touch this, what else usually moves?" signal static analysis can't give.
+        f.coupled = verbs::coupled_files(&def_path, 3);
     } else {
-        None // not defined / unknown
-    };
-    if let Some(t) = t_rind {
-        parse_rind(&t.join().unwrap_or_default(), &mut f);
-        if f.runtime_found {
-            f.runtime_linked = repo_declares(name);
+        // Not a callable function. The broad-symbol backstop (struct fields, enum
+        // constants, macros, near-misses) is the ONLY case that needs the uncached
+        // symbol scan — so it runs only here, not on every function lookup. One pass:
+        // exact-name matches set the real symbol; the rest become near-miss suggestions.
+        for s in query::find_symbols(&pairs, name, false) {
+            if s.name == name {
+                if !f.exact_sym {
+                    f.exact_sym = true;
+                    f.sym_kind = verbs::friendly(&s.kind).to_string();
+                    f.site = format!("{}:{}", s.path, s.line);
+                }
+            } else if !f.related.contains(&s.name) {
+                f.related.push(s.name);
+            }
+        }
+    }
+
+    if let Some(t) = rt {
+        if let Ok(r) = t.join() {
+            f.runtime_state = r.state.tag().to_string();
+            f.runtime_reason = r.reason.clone();
+            f.runtime_found = r.state != State::NotFound;
+            if f.runtime_found {
+                f.runtime_linked = repo_declares(name);
+            }
         }
     }
     f
 }
 
-/// Parse `pith symbols` ("name\tkind\tpath:line") into the exact-symbol + near-miss
-/// fields. An EXACT name match that `brief` missed (a field/macro/enum) is recorded as a
-/// real symbol with its kind; every other match is a near-miss suggestion.
-fn parse_symbols(out: &str, name: &str, f: &mut Facts) {
-    for l in out.lines() {
-        let mut it = l.split('\t');
-        let nm = it.next().unwrap_or("").trim();
-        if nm.is_empty() || nm.starts_with('…') {
-            continue;
-        }
-        let kind = it.next().unwrap_or("").trim();
-        let site = it.next().unwrap_or("").trim();
-        if nm == name {
-            f.exact_sym = true;
-            if f.sym_kind.is_empty() {
-                f.sym_kind = kind.to_string();
-            }
-            if f.site.is_empty() && !site.is_empty() {
-                f.site = site.to_string();
-            }
-        } else if !f.related.contains(&nm.to_string()) {
-            f.related.push(nm.to_string());
-        }
+/// Distinct languages present in the file set (so a query is compiled only for the
+/// grammars that can actually match — skips the TS/PHP compile on a pure-C repo).
+fn present_langs(pairs: &[(String, String, pith::lang::Lang)]) -> Vec<pith::lang::Lang> {
+    let mut v: Vec<_> = pairs.iter().map(|(_, _, l)| *l).collect();
+    v.sort_by_key(|l| *l as u8);
+    v.dedup();
+    v
+}
+
+/// The most recent commit that touched a symbol's own lines: `git log -L a,b:path`,
+/// top entry only. Empty string if untracked / not a repo (the board just omits it).
+fn last_change(path: &str, start: usize, end: usize) -> String {
+    let range = format!("{},{}:{}", start, end, path);
+    // Two-space field separator to match `pith history`'s rendering (`  {h}  {d}  {s}`),
+    // so the CHANGED line — and its 80-char truncation — is identical to before.
+    let out = Command::new("git")
+        .args(["log", "-s", "-L", &range, "--format=%h  %ad  %s", "--date=short", "--max-count=1"])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").trim().to_string(),
+        _ => String::new(),
     }
 }
 
@@ -152,81 +228,4 @@ fn repo_declares(name: &str) -> bool {
     let unit = format!("{}.service", name);
     let mut budget = 4000usize;
     walk(std::path::Path::new("."), name, &unit, 0, &mut budget)
-}
-
-/// Parse `pith brief` text into the code fields.
-fn parse_brief(out: &str, f: &mut Facts) {
-    let mut lines = out.lines();
-    let first = match lines.next() {
-        Some(l) if !l.trim().is_empty() => l,
-        _ => return,
-    };
-    f.in_code = true;
-    // "name  (path:line)"
-    if let (Some(a), Some(b)) = (first.find('('), first.rfind(')')) {
-        f.site = first[a + 1..b].to_string();
-    }
-    for l in out.lines() {
-        let t = l.trim_start();
-        if let Some(rest) = t.strip_prefix("sig") {
-            let rest = rest.trim();
-            if let Some((sig, doc)) = rest.split_once("   — ") {
-                f.sig = sig.trim().to_string();
-                f.doc = doc.trim().trim_start_matches("/*").trim().to_string();
-            } else {
-                f.sig = rest.to_string();
-            }
-        } else if let Some(rest) = t.strip_prefix("calls") {
-            f.calls = rest.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        } else if t.starts_with("callers") {
-            // "callers(N) a (x:1), b (y:2)"  or  "callers (none direct)"
-            if let Some(idx) = t.find(')') {
-                f.callers = t[idx + 1..]
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty() && !s.contains("none"))
-                    .collect();
-            }
-        } else if let Some(rest) = t.strip_prefix("impact") {
-            let rest = rest.trim();
-            f.blast = first_int(rest);
-            f.depth = rest.split("depth").nth(1).map(first_int).unwrap_or(0);
-            f.tested = !rest.contains("NO ");
-        }
-    }
-}
-
-fn parse_history(out: &str, f: &mut Facts) {
-    for l in out.lines() {
-        if l.starts_with("  ") {
-            f.last_change = l.trim().to_string();
-            return;
-        }
-    }
-}
-
-/// Parse `rind why` text: "name: STATE — reason".
-fn parse_rind(out: &str, f: &mut Facts) {
-    let line = match out.lines().next() {
-        Some(l) => l,
-        None => return,
-    };
-    if let Some((_, rest)) = line.split_once(": ") {
-        let (state, reason) = rest.split_once(" — ").unwrap_or((rest, ""));
-        f.runtime_state = state.trim().to_string();
-        f.runtime_reason = reason.trim().to_string();
-        f.runtime_found = f.runtime_state != "NOT-FOUND";
-    }
-}
-
-fn first_int(s: &str) -> usize {
-    let mut n = String::new();
-    for c in s.chars() {
-        if c.is_ascii_digit() {
-            n.push(c);
-        } else if !n.is_empty() {
-            break;
-        }
-    }
-    n.parse().unwrap_or(0)
 }

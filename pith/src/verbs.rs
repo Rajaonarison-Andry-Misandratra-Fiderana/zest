@@ -133,6 +133,7 @@ pub fn friendly(kind: &str) -> &str {
         "fn" => "function",
         "proto" => "prototype",
         "struct" | "union" | "enum" | "class" | "interface" | "trait" | "agg" => "type",
+        "namespace" | "module" | "mod" => "namespace",
         "typedef" | "td" => "typedef",
         "macro" => "macro",
         "field" => "field",
@@ -368,7 +369,7 @@ pub fn run_dead(pairs: &Files, opts: &Opts) -> i32 {
         return 0;
     }
     eprintln!(
-        "pith dead: source-level unreachable from main/callbacks/tests{} — {} reachable, {} dead. NOT #ifdef/linker-aware (pair with --gc-sections).",
+        "pith dead: source-level unreachable from main/exports/callbacks/tests{} — {} reachable, {} dead. NOT #ifdef/linker-aware (pair with --gc-sections).",
         if opts.roots.is_empty() { String::new() } else { format!("/{}", opts.roots.join("/")) },
         reachable_n,
         dead.len()
@@ -400,13 +401,142 @@ pub fn run_reachable(pairs: &Files, name: &str, opts: &Opts) -> i32 {
         return 2;
     }
     if g.is_reachable(name, &opts.roots) {
-        let why = if g.is_root(name) { " (itself a root: main/callback/test)" } else { "" };
+        let why = if g.is_root(name) { " (itself a root: main/export/callback/test)" } else { "" };
         println!("REACHABLE  {} — reached from an entry point{}", name, why);
         0
     } else {
-        println!("UNREACHABLE  {} — source-level dead: no path from main/callbacks/tests", name);
+        println!("UNREACHABLE  {} — source-level dead: no path from main/exports/callbacks/tests", name);
         1
     }
+}
+
+// ── cochange (git co-change coupling) ───────────────────────────────────────
+
+/// `cochange <file|symbol>` — files that historically change in the SAME commits as the
+/// target, ranked by how often. Pure `git log` analysis: deterministic, explainable
+/// ("18/42 commits"), no learned weights. Answers "if I touch this, what else usually
+/// moves?" — the coupling that `callers`/`impact` (static) can't see (config, docs,
+/// tests, sibling modules edited together by habit).
+pub fn run_cochange(pairs: &Files, name: &str, opts: &Opts) -> i32 {
+    // Resolve the target to a repo file: an explicit path, else the symbol's def site.
+    let file = if std::path::Path::new(name).is_file() {
+        name.to_string()
+    } else {
+        let locs = query::locate_symbol(pairs, name);
+        match locs.iter().find(|d| !d.is_proto).or_else(|| locs.first()) {
+            Some(l) => l.path.clone(),
+            None => {
+                eprintln!("pith cochange: '{}' is neither a file nor a defined symbol", name);
+                return 1;
+            }
+        }
+    };
+
+    // Commits that touched the target (bounded — recent coupling is the signal).
+    const MAX_COMMITS: usize = 500;
+    let shas: Vec<String> = match Command::new("git")
+        .args(["log", "--format=%H", &format!("--max-count={}", MAX_COMMITS), "--", &file])
+        .output()
+    {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().map(|s| s.to_string()).collect(),
+        _ => {
+            eprintln!("pith cochange: no git history for {} (untracked or not a repo)", file);
+            return 1;
+        }
+    };
+    let total = shas.len();
+    if total == 0 {
+        eprintln!("pith cochange: no commits touch {}", file);
+        return 1;
+    }
+
+    // For those commits, tally every OTHER file that changed alongside the target.
+    let mut args: Vec<&str> = vec!["show", "--name-only", "--format=C:%H"];
+    args.extend(shas.iter().map(|s| s.as_str()));
+    let out = match Command::new("git").args(&args).output() {
+        Ok(o) if o.status.success() => o.stdout,
+        _ => {
+            eprintln!("pith cochange: git show failed");
+            return 1;
+        }
+    };
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for line in String::from_utf8_lossy(&out).lines() {
+        if line.is_empty() || line.starts_with("C:") {
+            continue; // commit boundary / blank
+        }
+        if line == file {
+            continue; // the target itself
+        }
+        *counts.entry(line.to_string()).or_insert(0) += 1;
+    }
+
+    if opts.count {
+        println!("{}", counts.len());
+        return 0;
+    }
+
+    // Rank: most-coupled first, then by path for determinism.
+    let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    if ranked.is_empty() {
+        eprintln!("pith cochange: {} only ever changed alone ({} commit(s))", file, total);
+        return 0;
+    }
+    eprintln!("pith cochange: {} — {} commit(s) analysed; files that move with it:", file, total);
+    let shown = ranked.len().min(opts.budget);
+    for (path, n) in ranked.iter().take(shown) {
+        let pct = n * 100 / total;
+        if opts.json {
+            println!(r#"{{"file":"{}","cochanges":{},"of":{},"pct":{}}}"#, path, n, total, pct);
+        } else {
+            println!("  {}/{}  {:>3}%  {}", n, total, pct, path);
+        }
+    }
+    if ranked.len() > shown {
+        println!("… +{} more (raise --budget)", ranked.len() - shown);
+    }
+    0
+}
+
+/// Top-N files most-coupled to `file`, as `path (pct%)` strings — for the magnus board.
+/// Same git-derived signal as `run_cochange`, trimmed to a one-line summary.
+pub fn coupled_files(file: &str, top: usize) -> Vec<String> {
+    let shas: Vec<String> = match Command::new("git")
+        .args(["log", "--format=%H", "--max-count=500", "--", file])
+        .output()
+    {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().map(|s| s.to_string()).collect(),
+        _ => return Vec::new(),
+    };
+    let total = shas.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut args: Vec<&str> = vec!["show", "--name-only", "--format=C:%H"];
+    args.extend(shas.iter().map(|s| s.as_str()));
+    let out = match Command::new("git").args(&args).output() {
+        Ok(o) if o.status.success() => o.stdout,
+        _ => return Vec::new(),
+    };
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for line in String::from_utf8_lossy(&out).lines() {
+        if line.is_empty() || line.starts_with("C:") || line == file {
+            continue;
+        }
+        *counts.entry(line.to_string()).or_insert(0) += 1;
+    }
+    let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked
+        .into_iter()
+        .take(top)
+        .map(|(p, n)| {
+            let short = p.rsplit('/').next().unwrap_or(&p).to_string();
+            format!("{} ({}%)", short, n * 100 / total)
+        })
+        .collect()
 }
 
 // ── history ─────────────────────────────────────────────────────────────────

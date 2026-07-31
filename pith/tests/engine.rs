@@ -183,6 +183,43 @@ fn dead_is_transitive_and_callback_aware() {
 }
 
 #[test]
+fn exported_symbols_are_reachability_roots() {
+    use pith::query::build_graph;
+    // A LIBRARY has no `main`. Rust `pub` and JS/TS `export` are the public surface —
+    // reachability starts there, or every exported function reads as dead. C/C++/PHP are
+    // unaffected: external linkage is their default, not a deliberate API marker.
+    let rs = "pub fn api() -> i32 { helper() }\n\
+              fn helper() -> i32 { 1 }\n\
+              fn secret() -> i32 { 2 }\n\
+              pub fn dangling() -> i32 { 3 }\n";
+    let g = build_graph(&[("lib.rs".to_string(), rs.to_string(), Lang::Rust)]);
+    assert!(g.is_reachable("api", &[]), "pub fn is a root");
+    assert!(g.is_reachable("helper", &[]), "called by a pub root");
+    assert!(g.is_reachable("dangling", &[]), "pub, even if nothing calls it");
+    assert!(!g.is_reachable("secret", &[]), "private + uncalled = genuinely dead");
+    let dead: Vec<String> = g.dead(&[]).0.into_iter().map(|(n, _, _)| n).collect();
+    assert_eq!(dead, vec!["secret".to_string()], "only the private uncalled fn is dead");
+
+    // TS: exported function is a root; exported class makes its methods roots; a private
+    // uncalled function is still dead.
+    let ts = "export function load(): number { return inner(); }\n\
+              function inner(): number { return 1; }\n\
+              function orphan(): number { return 2; }\n\
+              export class Repo { find(): number { return load(); } }\n";
+    let g = build_graph(&[("svc.ts".to_string(), ts.to_string(), Lang::Ts)]);
+    assert!(g.is_reachable("load", &[]), "export function is a root");
+    assert!(g.is_reachable("inner", &[]), "called by an exported root");
+    assert!(g.is_reachable("find", &[]), "method of an exported class");
+    assert!(!g.is_reachable("orphan", &[]), "private + uncalled = dead");
+
+    // C is unchanged: a non-static function with no caller is still dead — external
+    // linkage must NOT be treated as an API marker or `dead` becomes useless for apps.
+    let c = "int orphan_c(void){return 1;}\nint main(void){return 0;}\n";
+    let g = build_graph(&[("m.c".to_string(), c.to_string(), Lang::C)]);
+    assert!(!g.is_reachable("orphan_c", &[]), "non-static ≠ root in C");
+}
+
+#[test]
 fn graph_path_and_impact() {
     use pith::query::build_graph;
     let g = build_graph(&[("t.c".to_string(), SRC.to_string(), Lang::C)]);

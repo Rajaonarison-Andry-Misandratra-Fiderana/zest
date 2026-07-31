@@ -2,6 +2,7 @@
 //! directly (without spawning the binary). The `main` binary is a thin CLI over this.
 
 pub mod cache;
+pub mod cli;
 pub mod lang;
 pub mod model;
 pub mod output;

@@ -1,12 +1,30 @@
 #!/bin/sh
-# Build the whole zest workspace (release) and install the three binaries.
+# Build the whole zest workspace (release) and install the unified `zest` binary
+# (plus the three standalone tools for back-compat).
 set -eu
 cd "$(dirname "$0")"
 PREFIX="${PREFIX:-$HOME/.local}"; BINDIR="$PREFIX/bin"
-echo "zest: building pith + rind + magnus (release)…"
+echo "zest: building zest + pith + rind + magnus (release)…"
 cargo build --release --workspace
 mkdir -p "$BINDIR"
-for b in pith rind magnus; do install -m 0755 "target/release/$b" "$BINDIR/$b"; done
-echo "zest: installed → $BINDIR/{pith,rind,magnus}"
+for b in zest pith rind magnus; do install -m 0755 "target/release/$b" "$BINDIR/$b"; done
+echo "zest: installed → $BINDIR/{zest,pith,rind,magnus}"
 case ":$PATH:" in *":$BINDIR:"*) : ;; *) echo "zest: note — $BINDIR not on PATH";; esac
-"$BINDIR/magnus" --help >/dev/null && echo "zest: ok. Try:  magnus <symbol>"
+
+# Man page → `man zest`.
+MANDIR="$PREFIX/share/man/man1"
+if [ -f docs/zest.1 ]; then
+    mkdir -p "$MANDIR" && install -m 0644 docs/zest.1 "$MANDIR/zest.1" && echo "zest: man page → $MANDIR/zest.1 (try: man zest)"
+fi
+
+# Shell completions, generated from the binary itself (single source of truth).
+ZEST="$BINDIR/zest"
+bash_dir="$PREFIX/share/bash-completion/completions"
+zsh_dir="$PREFIX/share/zsh/site-functions"
+fish_dir="${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions"
+mkdir -p "$bash_dir" "$zsh_dir" "$fish_dir" 2>/dev/null || true
+"$ZEST" completions bash > "$bash_dir/zest"       2>/dev/null && echo "zest: bash completion → $bash_dir/zest"
+"$ZEST" completions zsh  > "$zsh_dir/_zest"        2>/dev/null && echo "zest: zsh  completion → $zsh_dir/_zest"
+"$ZEST" completions fish > "$fish_dir/zest.fish"   2>/dev/null && echo "zest: fish completion → $fish_dir/zest.fish"
+
+"$BINDIR/zest" --help >/dev/null && echo "zest: ok. Try:  zest <symbol>   ·   zest install   ·   man zest"

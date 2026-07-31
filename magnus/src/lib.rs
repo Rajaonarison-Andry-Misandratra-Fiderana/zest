@@ -3,9 +3,11 @@
 //! mind-map, and — the point — derives DECIDE hints: rules that connect the facts to
 //! the next action, so an agent stops re-analysing and moves.
 //!
-//! Pure text in, pure text out — the gather() layer shells out; everything here is a
-//! pure function of the gathered Facts, so it's unit-testable without pith/rind live.
+//! Pure in, pure out — the gather() layer builds the facts (in-process, via the pith +
+//! rind libraries); everything here is a pure function of those Facts, so the board and
+//! hint rules stay unit-testable without any tool live.
 
+pub mod cli;
 pub mod gather;
 
 /// Everything magnus learned about a target, from every tool. Any field may be empty
@@ -24,8 +26,16 @@ pub struct Facts {
     pub depth: usize,
     pub tested: bool,
     pub reachable: Option<bool>, // reachable from an entry point? None = unknown
+    /// How many distinct definitions share this name tree-wide. >1 means the call graph
+    /// (name-resolved, not scope-resolved) MERGES callers/calls/blast across all of them —
+    /// the board's relational facts are then a union, not this one definition's. Surfaced
+    /// so the agent disambiguates instead of trusting a merged board.
+    pub homonyms: usize,
     // ── change (pith history) ──
     pub last_change: String, // "hash date subject"
+    /// Files that historically change in the same commits as this one (git coupling) —
+    /// top few as "name (pct%)". The habitual coupling static analysis can't see.
+    pub coupled: Vec<String>,
     // ── indirect dispatch (pith dispatch) ──
     pub dispatch_sites: usize,
     // ── broad symbol index (pith symbols) ──
@@ -126,6 +136,12 @@ pub fn decide(f: &Facts) -> Vec<String> {
     }
 
     if f.callable() {
+        if f.homonyms > 1 {
+            h.push(format!(
+                "⚠ {} definitions share the name '{}' — the CALLERS/CALLS/BLAST on the board are a UNION across all of them, not this one def's. Pin the real target first (`pith defs {}`, then `--path` to scope) before trusting any relational fact.",
+                f.homonyms, f.name, f.name
+            ));
+        }
         if f.reachable == Some(false) {
             h.push(format!(
                 "⚠ SOURCE-LEVEL DEAD — '{}' is not reachable from main/callbacks/tests. Is this code even live? Confirm (`pith reachable {}`) before spending time here.",
@@ -160,6 +176,13 @@ pub fn decide(f: &Facts) -> Vec<String> {
                 f.last_change, f.name
             ));
         }
+
+        if !f.coupled.is_empty() {
+            h.push(format!(
+                "usually changes WITH: {} — after editing, check those too (habitual coupling; `pith cochange {}`).",
+                join_cap(&f.coupled, 4), f.name
+            ));
+        }
     }
 
     if h.is_empty() {
@@ -174,6 +197,12 @@ pub fn render(f: &Facts) -> String {
     s.push_str(&format!("╭─ MAGNUS · {} {}\n", f.name, "─".repeat(40)));
 
     if f.in_code {
+        if f.homonyms > 1 {
+            s.push_str(&format!(
+                "│ ⚠ HOMONYM {} definitions named '{}' — CALLERS/CALLS/BLAST below MERGE across all of them (name-resolved, not scope). Disambiguate: `pith defs {}`\n",
+                f.homonyms, f.name, f.name
+            ));
+        }
         s.push_str(&format!("│ CODE     {}\n", f.site));
         if !f.sig.is_empty() {
             s.push_str(&format!("│          {}\n", f.sig));
@@ -204,6 +233,9 @@ pub fn render(f: &Facts) -> String {
         }
         if !f.last_change.is_empty() {
             s.push_str(&format!("│ CHANGED  {}\n", trunc(&f.last_change, 80)));
+        }
+        if !f.coupled.is_empty() {
+            s.push_str(&format!("│ COUPLED  {}\n", trunc(&f.coupled.join(", "), 80)));
         }
     } else if f.exact_sym {
         // A real symbol that isn't a callable def (field / macro / enum / type).
@@ -237,12 +269,12 @@ pub fn render_json(f: &Facts) -> String {
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let arr = |v: &[String]| v.iter().map(|s| format!("\"{}\"", esc(s))).collect::<Vec<_>>().join(",");
     format!(
-        r#"{{"name":"{}","in_code":{},"exact_sym":{},"sym_kind":"{}","site":"{}","sig":"{}","calls":[{}],"callers":[{}],"related":[{}],"grep_hits":{},"blast":{},"depth":{},"tested":{},"reachable":{},"dispatch_sites":{},"last_change":"{}","runtime":{{"found":{},"linked":{},"state":"{}","reason":"{}"}},"decide":[{}]}}"#,
+        r#"{{"name":"{}","in_code":{},"exact_sym":{},"sym_kind":"{}","site":"{}","sig":"{}","calls":[{}],"callers":[{}],"related":[{}],"grep_hits":{},"blast":{},"depth":{},"tested":{},"reachable":{},"dispatch_sites":{},"last_change":"{}","coupled":[{}],"runtime":{{"found":{},"linked":{},"state":"{}","reason":"{}"}},"decide":[{}]}}"#,
         esc(&f.name), f.in_code, f.exact_sym, esc(&f.sym_kind), esc(&f.site), esc(&f.sig),
         arr(&f.calls), arr(&f.callers), arr(&f.related), f.grep_hits,
         f.blast, f.depth, f.tested,
         f.reachable.map(|b| b.to_string()).unwrap_or_else(|| "null".into()),
-        f.dispatch_sites, esc(&f.last_change),
+        f.dispatch_sites, esc(&f.last_change), arr(&f.coupled),
         f.runtime_found, f.runtime_linked, esc(&f.runtime_state), esc(&f.runtime_reason),
         arr(&decide(f)),
     )

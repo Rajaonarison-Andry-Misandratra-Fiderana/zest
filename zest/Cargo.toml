@@ -1,0 +1,14 @@
+[package]
+name = "zest"
+version = "0.1.0"
+edition = "2021"
+description = "The zest multiplexer: one command over the three agent tools — `zest magnus|pith|rind …`. Dispatches in-process to each tool's library entry point."
+
+[[bin]]
+name = "zest"
+path = "src/main.rs"
+
+[dependencies]
+magnus = { path = "../magnus" }
+pith = { path = "../pith" }
+rind = { path = "../rind" }

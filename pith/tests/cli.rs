@@ -70,6 +70,37 @@ fn cli_no_match_exits_1_and_names_root() {
 }
 
 #[test]
+fn cli_callees_reports_what_a_fn_calls() {
+    // `callees F` = what F calls (complement of `calls`, which reports F's call SITES).
+    let d = std::env::temp_dir().join("pith_cli_callees");
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("m.c"), "int add(int a,int b){return a+b;}\nint compute(void){return add(1,2);}\n").unwrap();
+    let out = run(&d, &["callees", "compute"]);
+    assert!(out.status.success(), "callees exited {:?}", out.status);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("add"), "compute calls add");
+    // a leaf function calls nothing → exit 1, not a crash
+    assert_eq!(run(&d, &["callees", "add"]).status.code(), Some(1));
+    // missing arg → usage error, never a panic on positional[0]
+    assert_eq!(run(&d, &["callees"]).status.code(), Some(2));
+    assert_eq!(run(&d, &["impact"]).status.code(), Some(2));
+}
+
+#[test]
+fn cli_did_you_mean_on_typo() {
+    // A near-miss (the real name contains the typo as a substring) is offered on stderr,
+    // so a hallucinated-by-one-char symbol self-corrects instead of dead-ending.
+    let d = workdir("typo");
+    let out = run(&d, &["defs", "setu"]); // real symbol is `setup`
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("did you mean") && err.contains("setup"), "suggestion: {}", err);
+    // a truly-unknown name offers nothing (no false suggestion)
+    let out = run(&d, &["defs", "zzqqxx"]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("did you mean"));
+}
+
+#[test]
 fn cli_every_command_dispatches() {
     // Smoke: each command name must be recognised (exit 0 or 1, never 2 = unknown).
     let d = workdir("all");
@@ -86,6 +117,7 @@ fn cli_every_command_dispatches() {
         vec!["bundle", "setup"],
         vec!["grep", "MARK"],
         vec!["impact", "setup"],
+        vec!["callees", "setup"],
         vec!["path", "setup", "MARK"],
     ] {
         let out = run(&d, &args);

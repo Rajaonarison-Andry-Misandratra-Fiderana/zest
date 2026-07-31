@@ -29,6 +29,34 @@ fn not_found_anywhere_flags_hallucination() {
 }
 
 #[test]
+fn homonym_definitions_warn_on_board_and_in_hints() {
+    // >1 def of the same name = the graph merges callers/calls/blast across all of them.
+    // The board must warn and DECIDE must caveat it, so the agent disambiguates instead
+    // of trusting a merged relational fact.
+    let mut f = base();
+    f.homonyms = 5;
+    f.blast = 3;
+    let h = hints(&f);
+    assert!(h.contains("5 definitions share the name"), "homonym hint: {}", h);
+    assert!(render(&f).contains("HOMONYM"), "HOMONYM board line");
+    // a unique symbol says nothing about homonyms
+    let mut u = base();
+    u.homonyms = 1;
+    assert!(!hints(&u).contains("definitions share"), "no homonym noise for a unique name");
+    assert!(!render(&u).contains("HOMONYM"));
+}
+
+#[test]
+fn coupled_files_produce_a_hint() {
+    let mut f = base();
+    f.coupled = vec!["parser.c (80%)".into(), "lexer.h (60%)".into()];
+    let h = hints(&f);
+    assert!(h.contains("usually changes WITH") && h.contains("parser.c"), "coupling hint: {}", h);
+    // and it renders on the board
+    assert!(render(&f).contains("COUPLED"), "COUPLED line");
+}
+
+#[test]
 fn linked_runtime_failure_leads() {
     let mut f = base();
     f.runtime_found = true;

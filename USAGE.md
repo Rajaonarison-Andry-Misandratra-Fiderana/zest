@@ -1,0 +1,150 @@
+# zest — agent usage brief
+
+> **Copy this whole file into the system prompt / rules of any AI agent that will
+> work in a codebase.** It tells the agent how to use the zest tools and — the point —
+> to reach for them _before_ grep/find/Read for anything structural.
+
+---
+
+## Rule 0 — always go through `zest`
+
+There is **one** command: `zest`. Every tool is a subcommand.
+
+```
+zest <symbol>              FIRST LOOK shortcut — identical to `zest magnus <symbol>`
+zest magnus <symbol>       FIRST LOOK — one decision board (facts + what to do)
+zest pith   <cmd> …        locate · extract · prove · edit  (C, C++, Rust, JS/TS/TSX, PHP)
+zest rind   why <service>  runtime state (systemd / /proc) in one line
+zest guide                 print this brief (baked into the binary — no file to fetch)
+```
+
+If the first word isn't a known tool it's taken as a symbol, so **`zest <symbol>` is
+the shortest FIRST LOOK** — just name what you're chasing. Never call `magnus`, `pith`,
+or `rind` bare — always go through `zest`. One entry point, one thing to allow-list.
+
+These are deterministic local CLIs: exact AST + git + compiler, no LLM, no index,
+sub-0.2s, real exit codes. Use them **before** grep/find/Read for any structural
+question. Spend tokens reasoning, not searching — and never cite an unproven claim.
+
+---
+
+## The loop (do this, in order)
+
+1. **FIRST LOOK — `zest magnus <symbol>`.** ONE call = a mind-map (signature + doc,
+   callees, callers, blast radius, tested?, last commit, callback wiring, runtime
+   state) **plus DECIDE hints** that turn each fact into the next action. Read the
+   board, decide, act — stop over-analysing.
+2. **Locate / understand / extract — `zest pith …`** (below). One narrow question →
+   one tool → the minimum verifiable answer.
+3. **Prove before you cite — `zest pith verify …`.** Exit 1 = REFUTED = you are wrong.
+   Fix your claim; do not ship it.
+4. **Edit safely — `zest pith apply …`.** AST-located, auto-rollback on a failing check.
+5. **Runtime, not code — `zest rind why <service>`.** If magnus flags a service FAILED,
+   fix the _process_ first; don't edit code blind.
+
+Rule: same question → ONE tool. `magnus` to decide, `pith` to act/prove, `rind` for
+the runtime half.
+
+---
+
+## `zest magnus` — the decision board (start here)
+
+```
+zest magnus <symbol>          # symbol → code board (sig, calls, callers, blast, tests, history)
+zest magnus <service>         # a service name → runtime state leads the board
+zest magnus <sym> --no-runtime   # skip the rind probe (code only)
+zest magnus <sym> --json         # facts + DECIDE hints as one JSON object
+```
+
+Exit 1 only when the name is found **nowhere** (no symbol, near-miss, text, or
+service) → likely hallucinated; verify before citing. A real field/config-key/homonym
+is exit 0, not an accusation.
+
+---
+
+## `zest pith` — locate · extract · prove · edit
+
+Every command takes an exact identifier `<name>` except `grep` (literal substring — **no regex**).
+
+**Locate / extract**
+
+```
+zest pith brief   <sym>          ONE-CALL dossier: sig+doc, calls, callers, blast, tests
+zest pith defs    <name>         where a symbol is defined
+zest pith sig     <name>         signature + doc-comment only (never the body)
+zest pith show    <name>         verbatim, line-numbered body (kills a Read)
+zest pith bundle  "A B C"        show several symbols in one pass
+zest pith refs    <name>         every reference to a symbol
+zest pith members <struct>       fields of a struct/union, one per line
+zest pith symbols <substr>       every defined symbol whose name contains <substr>
+```
+
+**Trace flow**
+
+```
+zest pith calls    <fn> [--arg Y]   call SITES of fn — where fn is invoked (--arg filters)
+zest pith callees  <fn>             functions fn ITSELF calls (complement of `calls`)
+zest pith callers  <fn>             call sites, each labelled with its enclosing fn
+zest pith writes   <name> [--values]   mutations of a var/field (--values = distinct RHS)
+zest pith dispatch <fn>             where fn is used as a VALUE (callback wiring grep misses)
+zest pith path     <from> <to>      shortest direct-call chain
+zest pith impact   <fn>             every fn that transitively reaches fn + test coverage
+zest pith dead                      functions unreachable from entry points / tests
+zest pith reachable <fn>            is fn reachable from an entry point? (exit 1 = dead)
+zest pith grep     <pattern>        literal substring fallback, same output contract
+```
+
+**Prove (catch hallucinations before they ship)**
+
+```
+zest pith verify exists <sym>            is the symbol defined?
+zest pith verify calls  <a> <b>          does a directly call b?
+zest pith verify writes <sym>            is the symbol ever mutated?
+zest pith verify cite   <path:line> <s>  does that line really contain <s>?
+```
+
+Exit 0 = CONFIRMED, exit 1 = REFUTED (you're wrong — correct it, don't cite).
+
+**Edit safely (never leave a broken file)**
+
+```
+zest pith apply <sym> --body-file F --check "<build/test cmd>"   # rollback if check fails
+zest pith apply <sym> --body-file F --dry-run                    # preview, don't write
+zest pith apply <sym> --body-file F --decl                       # replace whole definition
+```
+
+**History & coupling**
+
+```
+zest pith cochange <file|sym>    files that historically change WITH it (git coupling —
+                                 "if I touch this, what else usually moves?")
+zest pith history <sym>          commits that changed the symbol's own lines (git -L)
+```
+
+**Useful flags:** `--json` (JSONL out) · `--count` (just the number) · `--budget N` /
+`--more` (cap / lift result cap) · `--context K` (lines around each hit) ·
+`--since <ref>` (only files changed since a git ref) · `--path <substr>` (restrict paths).
+
+**Exit codes:** `0` hits · `1` no match · `2` usage error.
+
+---
+
+## `zest rind` — runtime state in one line
+
+```
+zest rind why <service>          up/dead + why: state, reason, pid, exit, restarts, since
+zest rind why <service> --json   one JSON object
+zest rind why <service> --lines N   N recent journal error lines (default 5)
+```
+
+Exit codes: `0` healthy · `1` failed/inactive · `2` not found.
+
+---
+
+## Copy-paste one-liner (drop into any agent's rules)
+
+> **zest is the code substrate. For any structural question use `zest` before
+> grep/find/Read. `zest magnus <symbol>` FIRST to get a decision board; `zest pith …`
+> to locate/extract/edit; `zest pith verify …` to prove any claim before citing it
+> (exit 1 = you're wrong); `zest rind why <service>` for runtime state. Always invoke
+> via `zest <tool>`, never the bare tool name. Same question → one tool → act.**

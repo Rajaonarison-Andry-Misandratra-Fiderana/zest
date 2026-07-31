@@ -2,6 +2,7 @@
 //! rind answers "what is it actually doing right now": is this service/process up,
 //! and if not, why — as one deterministic line, not 500 lines of logs.
 
+pub mod cli;
 pub mod probe;
 
 use probe::Report;

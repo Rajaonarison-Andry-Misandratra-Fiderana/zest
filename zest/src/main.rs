@@ -1,0 +1,89 @@
+//! zest — one command over the three agent tools.
+//!
+//! `zest <tool> [args…]` dispatches in-process to `magnus`, `pith`, or `rind`, so a
+//! single binary on PATH covers the whole loop:
+//!
+//!     zest magnus <symbol>     ← FIRST LOOK: decision board (pith + rind)
+//!     zest pith <cmd> …        locate · extract · prove · edit
+//!     zest rind why <service>  runtime state in one line
+//!
+//! Everything after the tool name is forwarded verbatim to that tool's own CLI, so
+//! `zest pith brief foo --json` behaves exactly like the standalone `pith brief foo
+//! --json`. All three tools are linked in as libraries, so there is one binary and no
+//! subprocess hop between them.
+//!
+//! First-word ergonomics: if the first argument isn't a known tool (`magnus`/`pith`/
+//! `rind`/`guide`), it's taken as a symbol and routed to magnus — so `zest ws_collapse`
+//! is the FIRST LOOK, the shortest possible thing to type.
+
+mod meta;
+
+use std::process::exit;
+
+const HELP: &str = r#"zest — one command over the three agent tools (magnus · pith · rind)
+
+USAGE
+    zest <tool> [args…]
+    zest <tool> --help        help for a specific tool
+
+TOOLS
+    <symbol>                  SHORTCUT: `zest <symbol>` == `zest magnus <symbol>`.
+                              The FIRST LOOK — just name the thing you're chasing.
+    magnus <symbol>           decision board — one mind-map (pith + rind) + DECIDE
+                              hints. Read the board, decide, act.
+    pith   <cmd> <name>       locate · extract · prove · edit (C, C++, Rust, JS/TS/TSX, PHP)
+                              brief · writes · calls · callers · dispatch · show ·
+                              path · impact · verify · apply · history · grep · …
+    rind   why <service>      runtime state (systemd / /proc) in one deterministic line
+    guide                     print the copy-paste agent brief (how to drive zest)
+    install                   drop zest.md into this project + wire it into CLAUDE.md /
+                              AGENTS.md, so any agent here uses zest first
+    completions <shell>       print a completion script (bash · zsh · fish)
+    man                       show the manual page
+
+OPTIONS
+    -h, --help, version       this text / the zest version
+
+EXAMPLES
+    zest ws_collapse          ← the shortcut: straight to the board
+    zest magnus ws_collapse
+    zest pith brief resize
+    zest pith verify calls a b
+    zest rind why lemond
+    zest install              ← teach this project's agents to use zest
+"#;
+
+/// The agent usage brief, baked into the binary so it travels with the tool: an agent
+/// dropped into any repo runs `zest guide` and learns the whole loop, no docs to fetch.
+const GUIDE: &str = include_str!("../../USAGE.md");
+
+fn main() {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.is_empty() || raw[0] == "-h" || raw[0] == "--help" || raw[0] == "help" {
+        print!("{}", HELP);
+        exit(if raw.is_empty() { 2 } else { 0 });
+    }
+    if raw[0] == "--version" || raw[0] == "version" || raw[0] == "-V" {
+        println!("zest {}", env!("CARGO_PKG_VERSION"));
+        exit(0);
+    }
+    if raw[0] == "guide" || raw[0] == "onboard" || raw[0] == "brief-me" {
+        print!("{}", GUIDE);
+        exit(0);
+    }
+
+    let tool = raw[0].as_str();
+    let rest = &raw[1..];
+    let code = match tool {
+        "magnus" => magnus::cli::run(rest),
+        "pith" => pith::cli::run(rest),
+        "rind" => rind::cli::run(rest),
+        "install" => meta::install(),
+        "completions" | "completion" => meta::completions(rest.first().map(|s| s.as_str())),
+        "man" => meta::man(),
+        // Not a known tool → treat the whole invocation as a magnus symbol lookup, so
+        // `zest <symbol>` is the one-word FIRST LOOK. (`zest pith …` etc. still dispatch.)
+        _ => magnus::cli::run(&raw),
+    };
+    exit(code);
+}

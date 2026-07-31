@@ -1,0 +1,86 @@
+.TH ZEST 1 "2026" "zest 0.1" "User Commands"
+.SH NAME
+zest \- deterministic code substrate for AI agents (magnus \(bu pith \(bu rind)
+.SH SYNOPSIS
+.B zest
+.I symbol
+.br
+.B zest
+.I tool
+.RI [ args ...]
+.br
+.B zest
+.RB { guide | install | completions | man }
+.SH DESCRIPTION
+.B zest
+is one command over three small, deterministic, indexless CLIs that compose into a
+single decision loop for AI agents: spend tokens reasoning, not searching, and never
+cite an unproven claim. No LLM, no network, real exit codes, sub\-0.2s.
+.PP
+If the first argument is not a known tool it is taken as a symbol and routed to
+.BR magnus ,
+so
+.B zest ws_collapse
+is the shortest possible FIRST LOOK.
+.SH TOOLS
+.TP
+.B magnus \fIsymbol\fR
+FIRST LOOK: one decision board \(em signature+doc, callees, callers, blast radius,
+test coverage, callback wiring, last change, runtime state \(em plus DECIDE hints that
+turn each fact into the next action.
+.TP
+.B pith \fIcmd name\fR
+Locate \(bu extract \(bu prove \(bu edit. Languages: C, C++, Rust, JavaScript,
+TypeScript/TSX, PHP. Commands:
+.BR defs ", " sig ", " refs ", " callers ", " calls ", " writes ", " members ", "
+.BR show ", " bundle ", " dispatch ", " path ", " impact ", " grep ", " brief ", "
+.BR symbols ", " verify ", " apply ", " history ", " cochange ", " dead ", " reachable .
+.TP
+.B rind why \fIservice\fR
+Runtime state (systemd / /proc) as one deterministic line: up/dead + why.
+.SH META COMMANDS
+.TP
+.B zest guide
+Print the copy\-paste agent brief (baked into the binary).
+.TP
+.B zest install
+Drop an AI\-optimized \fBzest.md\fR into the current project and wire it into the
+project's agent\-instruction file (CLAUDE.md / AGENTS.md) so any agent uses zest.
+.TP
+.B zest completions \fIbash\fR|\fIzsh\fR|\fIfish\fR
+Print a shell completion script for the given shell.
+.TP
+.B zest man
+Show this manual page.
+.SH THE LOOP
+.nf
+1. FIRST LOOK   zest <symbol>            \(-> the decision board, then act
+2. locate       zest pith <cmd> <name>   one narrow question, one tool
+3. prove        zest pith verify \&...      exit 1 = REFUTED = you are wrong
+4. edit         zest pith apply \&...        AST\-located, auto\-rollback on a failing check
+5. runtime      zest rind why <service>  fix the process first if it is dead
+.fi
+.SH EXIT STATUS
+.TP
+.B 0
+Hits / found / CONFIRMED.
+.TP
+.B 1
+No match / REFUTED / unreachable / a name found nowhere (likely hallucinated).
+.TP
+.B 2
+Usage error.
+.SH EXAMPLES
+.nf
+zest ws_collapse
+zest pith brief resize
+zest pith verify calls parse emit
+zest rind why lemond
+zest install
+.fi
+.SH SEE ALSO
+Run
+.B zest guide
+for the full agent brief. Project docs: pith/docs/WORKFLOW.md.
+.SH AUTHOR
+Fiderana.

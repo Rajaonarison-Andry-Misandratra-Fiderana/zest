@@ -164,3 +164,101 @@ fn php_callers_method_and_dispatch() {
     assert!(lines(&d).contains(&11), "wiring: {:?}", lines(&d));
     assert!(!lines(&d).contains(&2), "not the def");
 }
+
+// ── Rust ───────────────────────────────────────────────────────────────────
+
+const RUST: &str = r#"
+struct Point { x: i32, y: i32 }
+enum Dir { North, South }
+trait Draw { fn draw(&self); }
+impl Point {
+    fn new() -> Point { Point { x: helper(), y: 0 } }
+    fn shift(&mut self) { self.x = 1; other::log(); }
+}
+fn helper() -> i32 { 5 }
+fn run() { let p = new(); p.shift(); register(helper); }
+"#;
+
+#[test]
+fn rust_defs_struct_enum_trait_impl_fn() {
+    for name in ["Point", "Dir", "Draw", "new", "shift", "helper", "run"] {
+        assert!(!find(Lang::Rust, "a.rs", RUST, Cmd::Defs(name.into())).is_empty(), "def {}", name);
+    }
+}
+
+#[test]
+fn rust_writes_self_field() {
+    let w = find(Lang::Rust, "a.rs", RUST, Cmd::Writes("self.x".into()));
+    assert!(lines(&w).contains(&7), "self.x = 1: {:?}", lines(&w));
+    assert!(lines(&find(Lang::Rust, "a.rs", RUST, Cmd::Writes("x".into()))).contains(&7), "leaf x");
+}
+
+#[test]
+fn rust_callers_and_dispatch() {
+    // helper() is called inside new(); `register(helper)` passes it as a value.
+    let c = find(Lang::Rust, "a.rs", RUST, Cmd::Callers("helper".into()));
+    assert!(c.iter().any(|h| h.extra.as_deref() == Some("in new()")), "callers: {:?}", c.iter().map(|h| h.extra.clone()).collect::<Vec<_>>());
+    let d = find(Lang::Rust, "a.rs", RUST, Cmd::Dispatch("helper".into()));
+    assert!(lines(&d).contains(&10), "value-use wiring: {:?}", lines(&d));
+    assert!(!lines(&d).contains(&6), "not the call site");
+    assert!(!lines(&d).contains(&9), "not the definition");
+}
+
+#[test]
+fn rust_members_and_graph() {
+    let m = find(Lang::Rust, "a.rs", RUST, Cmd::Members("Point".into()));
+    assert!(lines(&m).contains(&2), "struct fields: {:?}", lines(&m));
+    let g = build_graph(&[("a.rs".to_string(), RUST.to_string(), Lang::Rust)]);
+    // run → new → helper (a scoped/method chain resolved by name).
+    assert!(g.path("run", "helper").is_some(), "run → … → helper");
+}
+
+// ── C++ ────────────────────────────────────────────────────────────────────
+
+const CPP: &str = r#"
+namespace geo {
+class Shape {
+ public:
+  double area_;
+  virtual double scale(double f);
+  void reset() { area_ = 0; }
+};
+double Shape::scale(double f) { area_ = f; return helper(f); }
+double helper(double x) { return x * 2; }
+}
+int main() { geo::Shape s; s.scale(2.0); return 0; }
+"#;
+
+#[test]
+fn cpp_defs_class_method_namespace() {
+    for name in ["Shape", "scale", "helper", "main", "geo"] {
+        assert!(!find(Lang::Cpp, "a.cpp", CPP, Cmd::Defs(name.into())).is_empty(), "def {}", name);
+    }
+}
+
+#[test]
+fn cpp_members_and_out_of_line_method() {
+    let m = find(Lang::Cpp, "a.cpp", CPP, Cmd::Members("Shape".into()));
+    assert!(lines(&m).contains(&5) && lines(&m).contains(&6), "class members: {:?}", lines(&m));
+    // `double Shape::scale(...)` — out-of-line method resolved via qualified_identifier.
+    let s = find(Lang::Cpp, "a.cpp", CPP, Cmd::Sig("scale".into()));
+    assert!(s.iter().any(|h| h.text.contains("Shape::scale")), "sig: {:?}", s.iter().map(|h| h.text.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn cpp_writes_callers_and_no_false_dispatch() {
+    let w = find(Lang::Cpp, "a.cpp", CPP, Cmd::Writes("area_".into()));
+    assert!(lines(&w).contains(&7) && lines(&w).contains(&9), "area_ writes: {:?}", lines(&w));
+    let c = find(Lang::Cpp, "a.cpp", CPP, Cmd::Callers("helper".into()));
+    assert!(c.iter().any(|h| h.extra.as_deref() == Some("in scale()")), "callers: {:?}", c.iter().map(|h| h.extra.clone()).collect::<Vec<_>>());
+    // The out-of-line definition name `Shape::scale` and the member call `s.scale()` must
+    // NOT be counted as callback wiring.
+    assert!(find(Lang::Cpp, "a.cpp", CPP, Cmd::Dispatch("scale".into())).is_empty(), "no false dispatch on a method");
+}
+
+#[test]
+fn cpp_graph_main_to_helper() {
+    let g = build_graph(&[("a.cpp".to_string(), CPP.to_string(), Lang::Cpp)]);
+    // main → scale (s.scale) → helper.
+    assert!(g.path("main", "helper").is_some(), "main → scale → helper");
+}
