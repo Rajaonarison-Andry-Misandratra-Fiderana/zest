@@ -401,7 +401,14 @@ const DEFS_PHP: &str = r#"
     (trait_declaration name: (name) @decl) @agg
     (enum_declaration name: (name) @decl) @agg
 "#;
-const REFS_PHP: &str = r#"(name) @id"#;
+// `@id` — bare identifiers used as values (function-name callbacks written unquoted).
+// `@str` — the contents of string literals: PHP's dominant callback idiom is the
+// *string* function name (`schedule("on_tick")`, `usort($a, "cmp")`,
+// `call_user_func("f")`, `$fn()` with `$fn = "f"`). `string_content` is the shared
+// child of both `(string …)` (single-quoted) and `(encapsed_string …)` (double-quoted),
+// and carries no quote characters, so one capture covers both. The merge keeps only the
+// contents that name a defined function, so over-capturing plain strings is harmless.
+const REFS_PHP: &str = r#"[(name) @id (string_content) @str]"#;
 const CALLS_PHP: &str = r#"
     (function_call_expression function: (_) @fn arguments: (arguments) @args) @call
     (member_call_expression name: (_) @fn arguments: (arguments) @args) @call

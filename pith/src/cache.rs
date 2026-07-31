@@ -37,10 +37,11 @@ fn cache_path() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     cwd.hash(&mut h);
-    // v3: entry now carries exported names (public-API roots) as well as value_ids — a
-    // v2 cache would miss them, so use a new name (old graph*-*.cache files are simply
-    // ignored and rebuilt).
-    Some(dir.join(format!("graph3-{:016x}.cache", h.finish())))
+    // v4: PHP string-literal contents now count as value_ids (string-name callbacks), so
+    // reachability/dead differ from v3 for PHP. Bump the name so a v3 cache — which was
+    // computed by the old extractor and is keyed only by file content — is ignored and
+    // rebuilt, rather than serving stale "dead" verdicts after the upgrade.
+    Some(dir.join(format!("graph4-{:016x}.cache", h.finish())))
 }
 
 /// Load the cache (empty on any error — never fails the caller).

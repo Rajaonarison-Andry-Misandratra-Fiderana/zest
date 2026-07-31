@@ -183,6 +183,28 @@ fn dead_is_transitive_and_callback_aware() {
 }
 
 #[test]
+fn php_string_callback_is_reachable() {
+    // PHP's dominant callback idiom is a STRING function name, not a bare identifier:
+    // `schedule("on_tick")` + `$cb()`. Without treating string contents as value-uses,
+    // on_tick reads as dead — a false positive that tells you to delete live code.
+    use pith::query::build_graph;
+    let src = "<?php\n\
+               function on_tick(){ echo 1; }\n\
+               function cmp($a,$b){ return 0; }\n\
+               function unused(){ echo 2; }\n\
+               function schedule($cb){ global $s; $s=$cb; }\n\
+               function main(){ schedule(\"on_tick\"); usort($x, 'cmp'); $s(); }\n\
+               main();\n";
+    let g = build_graph(&[("m.php".to_string(), src.to_string(), Lang::Php)]);
+    assert!(g.is_reachable("on_tick", &[]), "double-quoted string callback is a root");
+    assert!(g.is_reachable("cmp", &[]), "single-quoted string callback is a root");
+    let (dead, _) = g.dead(&[]);
+    let names: Vec<&str> = dead.iter().map(|(n, _, _)| n.as_str()).collect();
+    assert!(names.contains(&"unused"), "a genuinely unused fn is still dead: {:?}", names);
+    assert!(!names.contains(&"on_tick") && !names.contains(&"cmp"), "string callbacks not dead: {:?}", names);
+}
+
+#[test]
 fn exported_symbols_are_reachability_roots() {
     use pith::query::build_graph;
     // A LIBRARY has no `main`. Rust `pub` and JS/TS `export` are the public surface —
