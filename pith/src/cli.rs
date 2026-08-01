@@ -42,6 +42,8 @@ COMMANDS
   SUBSTRATE VERBS (deterministic ground-truth, for agents)
     brief  <sym>                 ONE-CALL dossier: sig+doc, calls, callers, blast radius
                                  + test coverage — decide in one look, not five queries
+    expand <macro|expr>          resolve object-like #defines transitively + eval the
+                                 integer math: `expand 'TH_BAR_H + TH_GAP*2'` → a number
     symbols <substr>             every defined symbol whose name contains <substr>
                                  (fns, types, macros, struct fields, enum constants)
     verify exists <sym>          is the symbol defined? (catch a hallucinated symbol)
@@ -162,7 +164,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
-    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled") {
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand") {
         let pairs = walk::collect_pairs(Path::new("."), &opts);
         let code = match cmd_name.as_str() {
             "symbols" | "sym" => match positional.first() {
@@ -187,6 +189,14 @@ pub fn run(args: &[String]) -> i32 {
                     2
                 }
             },
+            "expand" => {
+                if positional.is_empty() {
+                    eprintln!("pith expand <macro|expr>   e.g. pith expand 'TH_BAR_H + TH_GAP*2'");
+                    2
+                } else {
+                    verbs::run_expand(&pairs, &positional.join(" "), &opts)
+                }
+            }
             "verify" => verbs::run_verify(&pairs, &positional, &opts),
             "apply" => match positional.first() {
                 Some(sym) => verbs::run_apply(&pairs, sym, &opts),

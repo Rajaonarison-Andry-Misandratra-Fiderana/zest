@@ -6,6 +6,7 @@
 use crate::lang::Lang;
 use crate::model::Opts;
 use crate::query::{self, Cmd};
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::process::Command;
 
@@ -589,4 +590,365 @@ pub fn run_history(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
         }
     }
     0
+}
+
+// ── expand ───────────────────────────────────────────────────────────────────
+
+/// `expand <macro|expr>` — resolve C/C++ object-like `#define`s transitively and
+/// evaluate the integer arithmetic, so `TH_BAR_H + TH_GAP*2` prints its final number
+/// instead of leaving the layout math to the reader. Only object-like integer macros are
+/// followed; function-like macros, floats, and unknown identifiers are REPORTED (exit 1),
+/// never silently mis-evaluated.
+pub fn run_expand(pairs: &Files, expr: &str, opts: &Opts) -> i32 {
+    let macros = collect_defines(pairs);
+    let toks = match tokenize(expr) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("pith expand: {}", e);
+            return 2;
+        }
+    };
+    let mut visiting = HashSet::new();
+    let expanded = match expand_tokens(&toks, &macros, 0, &mut visiting) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("pith expand: {}", e);
+            return 1;
+        }
+    };
+    match eval(&expanded) {
+        Ok(v) => {
+            let sub = render(&expanded);
+            let src = expr.trim();
+            if opts.json {
+                println!(
+                    r#"{{"expr":"{}","expanded":"{}","value":{},"hex":"0x{:x}"}}"#,
+                    src.replace('"', "'"), sub.replace('"', "'"), v, v
+                );
+            } else if sub != src {
+                println!("{} = {} = {}  (0x{:x})", src, sub, v, v);
+            } else {
+                println!("{} = {}  (0x{:x})", src, v, v);
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("pith expand: {}", e);
+            1
+        }
+    }
+}
+
+/// Every object-like `#define NAME body` across the C/C++ sources, `NAME → body`. A
+/// function-like macro (`NAME(args)` with the paren flush against the name) is skipped —
+/// this evaluator only follows integer constants. First definition wins on a redefinition.
+fn collect_defines(pairs: &Files) -> HashMap<String, String> {
+    let re = regex::Regex::new(
+        r"(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)(\([^)]*\))?[ \t]*(.*)$",
+    )
+    .unwrap();
+    let mut m = HashMap::new();
+    for (_, src, lang) in pairs {
+        if !matches!(lang, Lang::C | Lang::Cpp) {
+            continue;
+        }
+        let joined = join_continuations(src);
+        for c in re.captures_iter(&joined) {
+            if c.get(2).is_some() {
+                continue; // function-like macro (`FOO(x)`) — not a constant
+            }
+            let val = strip_comment(c[3].trim()).trim().to_string();
+            if val.is_empty() {
+                continue; // bare `#define GUARD` — no value to evaluate
+            }
+            m.entry(c[1].to_string()).or_insert(val);
+        }
+    }
+    m
+}
+
+/// Splice `\`-continued preprocessor lines back into one logical line.
+fn join_continuations(src: &str) -> String {
+    src.replace("\\\r\n", " ").replace("\\\n", " ")
+}
+
+/// Drop a trailing `// …` or `/* … */` comment from a macro body.
+fn strip_comment(s: &str) -> String {
+    let cut = |s: &str| -> usize {
+        let a = s.find("//").unwrap_or(s.len());
+        let b = s.find("/*").unwrap_or(s.len());
+        a.min(b)
+    };
+    s[..cut(s)].to_string()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Num(i64),
+    Id(String),
+    Op(String), // + - * / % & | ^ ~ << >>
+    LP,
+    RP,
+}
+
+/// Lex an integer expression: decimal/hex(`0x`)/octal(`0…`)/binary(`0b`) literals with
+/// U/L suffixes stripped, identifiers, parens, and the C integer operators. A stray char
+/// (a float `.`, a string, `?:`) is a hard error — better than a wrong number.
+fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i < b.len() {
+        let c = b[i] as char;
+        if c.is_whitespace() {
+            i += 1;
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < b.len() && {
+                let d = b[i] as char;
+                d.is_ascii_alphanumeric() || d == 'x' || d == 'X'
+            } {
+                i += 1;
+            }
+            let lit = &s[start..i];
+            out.push(Tok::Num(parse_int(lit)?));
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < b.len() && {
+                let d = b[i] as char;
+                d.is_ascii_alphanumeric() || d == '_'
+            } {
+                i += 1;
+            }
+            out.push(Tok::Id(s[start..i].to_string()));
+        } else if c == '(' {
+            out.push(Tok::LP);
+            i += 1;
+        } else if c == ')' {
+            out.push(Tok::RP);
+            i += 1;
+        } else if c == '<' && b.get(i + 1) == Some(&b'<') {
+            out.push(Tok::Op("<<".into()));
+            i += 2;
+        } else if c == '>' && b.get(i + 1) == Some(&b'>') {
+            out.push(Tok::Op(">>".into()));
+            i += 2;
+        } else if "+-*/%&|^~".contains(c) {
+            out.push(Tok::Op(c.to_string()));
+            i += 1;
+        } else {
+            return Err(format!("cannot evaluate: unexpected '{}' in \"{}\"", c, s));
+        }
+    }
+    Ok(out)
+}
+
+/// Parse a C integer literal (any base, with an optional `u`/`l` suffix).
+fn parse_int(lit: &str) -> Result<i64, String> {
+    let t = lit.trim_end_matches(|c: char| matches!(c, 'u' | 'U' | 'l' | 'L'));
+    let r = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        i64::from_str_radix(h, 16)
+    } else if let Some(bin) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
+        i64::from_str_radix(bin, 2)
+    } else if t.len() > 1 && t.starts_with('0') {
+        i64::from_str_radix(&t[1..], 8)
+    } else {
+        t.parse::<i64>()
+    };
+    r.map_err(|_| format!("not an integer literal: '{}'", lit))
+}
+
+/// Replace each identifier that names an object-like macro with its (recursively expanded)
+/// body. A cycle (`#define A A`) or depth blow-up stops with an error; an identifier that
+/// is not a known macro is left in place — `eval` then reports it as unresolved.
+fn expand_tokens(
+    toks: &[Tok],
+    macros: &HashMap<String, String>,
+    depth: usize,
+    visiting: &mut HashSet<String>,
+) -> Result<Vec<Tok>, String> {
+    if depth > 100 {
+        return Err("macro expansion too deep (recursive #define?)".into());
+    }
+    let mut out = Vec::new();
+    for t in toks {
+        match t {
+            Tok::Id(name) if macros.contains_key(name) => {
+                if visiting.contains(name) {
+                    return Err(format!("recursive macro '{}'", name));
+                }
+                visiting.insert(name.clone());
+                let body = tokenize(&macros[name])?;
+                let expanded = expand_tokens(&body, macros, depth + 1, visiting)?;
+                visiting.remove(name);
+                // Wrap a multi-token body in parens so operator precedence at the use site
+                // matches the C preprocessor's textual substitution — unless the body is
+                // already fully parenthesized (avoids ugly `((…))`).
+                if expanded.len() > 1 && !already_wrapped(&expanded) {
+                    out.push(Tok::LP);
+                    out.extend(expanded);
+                    out.push(Tok::RP);
+                } else {
+                    out.extend(expanded);
+                }
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    Ok(out)
+}
+
+/// True when the token stream is `( … )` with the opening paren matching the final one —
+/// i.e. an extra wrap would be redundant.
+fn already_wrapped(toks: &[Tok]) -> bool {
+    if toks.first() != Some(&Tok::LP) || toks.last() != Some(&Tok::RP) {
+        return false;
+    }
+    let mut depth = 0;
+    for (k, t) in toks.iter().enumerate() {
+        match t {
+            Tok::LP => depth += 1,
+            Tok::RP => depth -= 1,
+            _ => {}
+        }
+        // If depth hits 0 before the last token, the first `(` closed early.
+        if depth == 0 && k + 1 < toks.len() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Left/right binding power of a binary operator (C precedence, low → high).
+fn binding(op: &str) -> (u8, u8) {
+    match op {
+        "|" => (1, 2),
+        "^" => (3, 4),
+        "&" => (5, 6),
+        "<<" | ">>" => (7, 8),
+        "+" | "-" => (9, 10),
+        "*" | "/" | "%" => (11, 12),
+        _ => (0, 0),
+    }
+}
+
+/// Evaluate a fully-expanded token stream to an `i64`.
+fn eval(toks: &[Tok]) -> Result<i64, String> {
+    let mut p = Parser { t: toks, i: 0 };
+    let v = p.expr(0)?;
+    if p.i != toks.len() {
+        return Err(format!("trailing tokens after expression: {}", render(&toks[p.i..])));
+    }
+    Ok(v)
+}
+
+struct Parser<'a> {
+    t: &'a [Tok],
+    i: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn peek(&self) -> Option<&Tok> {
+        self.t.get(self.i)
+    }
+
+    fn expr(&mut self, min_bp: u8) -> Result<i64, String> {
+        let mut lhs = self.unary()?;
+        while let Some(Tok::Op(op)) = self.peek() {
+            let (lbp, rbp) = binding(op);
+            if lbp == 0 || lbp < min_bp {
+                break;
+            }
+            let op = op.clone();
+            self.i += 1;
+            let rhs = self.expr(rbp)?;
+            lhs = apply(&op, lhs, rhs)?;
+        }
+        Ok(lhs)
+    }
+
+    fn unary(&mut self) -> Result<i64, String> {
+        match self.peek() {
+            Some(Tok::Op(op)) if op == "-" || op == "~" || op == "+" => {
+                let op = op.clone();
+                self.i += 1;
+                let v = self.unary()?;
+                Ok(match op.as_str() {
+                    "-" => v.wrapping_neg(),
+                    "~" => !v,
+                    _ => v,
+                })
+            }
+            _ => self.primary(),
+        }
+    }
+
+    fn primary(&mut self) -> Result<i64, String> {
+        match self.peek() {
+            Some(Tok::Num(n)) => {
+                let n = *n;
+                self.i += 1;
+                Ok(n)
+            }
+            Some(Tok::LP) => {
+                self.i += 1;
+                let v = self.expr(0)?;
+                match self.peek() {
+                    Some(Tok::RP) => {
+                        self.i += 1;
+                        Ok(v)
+                    }
+                    _ => Err("unbalanced parentheses".into()),
+                }
+            }
+            Some(Tok::Id(name)) => Err(format!("unresolved identifier '{}' (not an integer #define)", name)),
+            Some(t) => Err(format!("unexpected token {}", render(std::slice::from_ref(t)))),
+            None => Err("unexpected end of expression".into()),
+        }
+    }
+}
+
+fn apply(op: &str, a: i64, b: i64) -> Result<i64, String> {
+    Ok(match op {
+        "+" => a.wrapping_add(b),
+        "-" => a.wrapping_sub(b),
+        "*" => a.wrapping_mul(b),
+        "/" => {
+            if b == 0 {
+                return Err("division by zero".into());
+            }
+            a.wrapping_div(b)
+        }
+        "%" => {
+            if b == 0 {
+                return Err("modulo by zero".into());
+            }
+            a.wrapping_rem(b)
+        }
+        "<<" => a.wrapping_shl(b as u32),
+        ">>" => a.wrapping_shr(b as u32),
+        "&" => a & b,
+        "|" => a | b,
+        "^" => a ^ b,
+        _ => return Err(format!("unknown operator '{}'", op)),
+    })
+}
+
+/// Render a token stream back to a readable expression (for showing the substitution).
+fn render(toks: &[Tok]) -> String {
+    let mut s = String::new();
+    for (k, t) in toks.iter().enumerate() {
+        let piece = match t {
+            Tok::Num(n) => n.to_string(),
+            Tok::Id(x) => x.clone(),
+            Tok::Op(o) => o.clone(),
+            Tok::LP => "(".into(),
+            Tok::RP => ")".into(),
+        };
+        if k > 0 && !matches!(t, Tok::RP) && !matches!(toks[k - 1], Tok::LP) {
+            s.push(' ');
+        }
+        s.push_str(&piece);
+    }
+    s
 }

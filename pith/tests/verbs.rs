@@ -36,6 +36,50 @@ fn run(dir: &PathBuf, args: &[&str]) -> Output {
     Command::new(bin()).current_dir(dir).args(args).output().unwrap()
 }
 
+/// A temp repo carrying a header of layout #defines, for `expand`.
+fn macro_repo(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("pith_macros_{}", tag));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    fs::write(
+        d.join("th.h"),
+        "#define TH_BAR_H 24\n\
+         #define TH_GAP 4\n\
+         #define BAND (TH_BAR_H + TH_GAP*2)\n\
+         #define FLAGS (1 << 3)\n\
+         #define FN(x) ((x)+1)\n",
+    )
+    .unwrap();
+    d
+}
+
+#[test]
+fn expand_resolves_macros_and_evaluates() {
+    let d = macro_repo("eval");
+    // Transitive object-like macro → final integer.
+    let out = run(&d, &["expand", "BAND"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("= 32"), "BAND should be 32: {}", String::from_utf8_lossy(&out.stdout));
+
+    // Precedence must survive substitution: BAND*2 = 64, not 24+4*4=40.
+    let out = run(&d, &["expand", "BAND * 2"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("= 64"), "precedence wrong: {}", String::from_utf8_lossy(&out.stdout));
+
+    // Shift operator.
+    assert!(String::from_utf8_lossy(&run(&d, &["expand", "FLAGS"]).stdout).contains("= 8"));
+
+    // Function-like macro is not a constant → unresolved, exit 1.
+    let out = run(&d, &["expand", "FN"]);
+    assert_eq!(out.status.code(), Some(1), "function-like macro must not evaluate");
+
+    // Unknown identifier → reported, exit 1 (never a silent 0).
+    assert_eq!(run(&d, &["expand", "NOPE"]).status.code(), Some(1));
+
+    // JSON shape for chaining.
+    let out = run(&d, &["expand", "BAND", "--json"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains(r#""value":32"#));
+}
+
 #[test]
 fn verify_exists_confirms_real_refutes_hallucinated() {
     let d = repo("exists");
