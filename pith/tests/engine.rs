@@ -135,6 +135,18 @@ fn grep_regex_alternation_and_literal_default() {
 }
 
 #[test]
+fn callers_folds_in_indirect_wiring() {
+    // caller_fn is never called directly — it is only wired into an ops table
+    // (`.run = caller_fn`). Direct-only `callers` would say "none"; the fold-in must
+    // surface the wiring site as a Dispatch hit so runtime-reachable code isn't missed.
+    let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Callers("caller_fn".into())), &Opts::default());
+    let wire = hits.iter().find(|h| h.kind == Kind::Dispatch);
+    assert!(wire.is_some(), "callers must include the callback-wiring site: {:?}",
+        hits.iter().map(|h| (h.kind, h.text.clone())).collect::<Vec<_>>());
+    assert!(wire.unwrap().text.contains(".run = caller_fn"));
+}
+
+#[test]
 fn members_lists_fields() {
     let hits = find(Cmd::Members("Widget".into()));
     assert_eq!(hits.len(), 1, "Widget has one field");

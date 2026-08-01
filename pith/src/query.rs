@@ -68,6 +68,10 @@ pub struct Prepared {
     queries: HashMap<Lang, Query>,
     /// Compiled matcher for `grep --regex`. `None` ⇒ literal substring search (the default).
     pub re: Option<regex::Regex>,
+    /// Secondary query, per language. For `callers`: the refs query, so the same pass can
+    /// also surface INDIRECT reach — sites where the fn is wired as a value (callback passed
+    /// to an API, ops-table slot) rather than called directly. Empty for other commands.
+    aux: HashMap<Lang, Query>,
 }
 
 impl Prepared {
@@ -97,7 +101,16 @@ pub fn prepare_for(cmd: Cmd, langs: &[Lang]) -> Prepared {
             }
         }
     }
-    Prepared { cmd, queries, re: None }
+    // `callers` also wants the refs query, to fold in indirect (callback/ops-table) reach.
+    let mut aux = HashMap::new();
+    if matches!(cmd, Cmd::Callers(_)) {
+        for &lang in langs {
+            if let Ok(q) = Query::new(&lang.ts_language(), lang.refs_q()) {
+                aux.insert(lang, q);
+            }
+        }
+    }
+    Prepared { cmd, queries, re: None, aux }
 }
 
 /// Search one already-read file (its `lang` decided from the path).
@@ -132,7 +145,16 @@ pub fn search_file(path: &str, src: &str, lang: Lang, prep: &Prepared, opts: &Op
         Cmd::Defs(name) => defs(q, lang, root, bytes, path, name, &mut hits, false),
         Cmd::Sig(name) => defs(q, lang, root, bytes, path, name, &mut hits, true),
         Cmd::Refs(name) => refs(q, lang, root, bytes, path, name, &mut hits),
-        Cmd::Callers(name) => calls(q, lang, root, bytes, path, name, opts, true, &mut hits),
+        Cmd::Callers(name) => {
+            calls(q, lang, root, bytes, path, name, opts, true, &mut hits);
+            // Fold in indirect reach: sites where the fn is passed as a value (callback to an
+            // external API, ops-table slot) — grep-invisible, and the class of "callers: none"
+            // that is actually reached at runtime. Tagged Kind::Dispatch, so they rank below
+            // real callers but are never silently dropped.
+            if let Some(aq) = prep.aux.get(&lang) {
+                dispatch(aq, lang, root, bytes, path, name, &mut hits);
+            }
+        }
         Cmd::Calls(name) => calls(q, lang, root, bytes, path, name, opts, false, &mut hits),
         Cmd::Writes(name) => writes(q, lang, root, bytes, path, name, &mut hits),
         Cmd::Members(name) => members(q, lang, root, bytes, path, name, &mut hits),

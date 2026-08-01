@@ -25,7 +25,8 @@ COMMANDS
     defs   <name>        where a symbol is defined (fn, struct, enum, typedef, macro)
     sig    <name>        signature + doc-comment only — never the body
     refs   <name>        every reference to a symbol
-    callers <fn>         call sites, each labelled with its enclosing function
+    callers <fn>         call sites, each labelled with its enclosing function;
+                         also folds in indirect reach (callback/ops-table wiring)
     calls  <fn>          call SITES of fn — where fn is invoked (use --arg to filter)
     callees <fn>         functions fn ITSELF calls (the complement of `calls`)
     writes <name>        assignments / ++ / -- / inits that mutate a var or field
