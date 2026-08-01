@@ -121,6 +121,20 @@ fn grep_matches_string_literal() {
 }
 
 #[test]
+fn grep_regex_alternation_and_literal_default() {
+    // Default is literal: the pipe is matched as a character, so `bar|foo` finds nothing.
+    let lit = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Grep("bar|foo".into())), &Opts::default());
+    assert!(lit.is_empty(), "literal grep must not treat | as alternation: {:?}", lit.len());
+
+    // --regex: alternation matches every line containing `bar` OR `foo`.
+    let mut prep = prepare(Cmd::Grep("bar|foo".into()));
+    prep.with_regex().unwrap();
+    let re = search_file("t.c", SRC, Lang::C, &prep, &Opts::default());
+    assert!(re.len() >= 5, "regex alternation should match foo+bar lines, got {}", re.len());
+    assert!(re.iter().all(|h| h.text.contains("foo") || h.text.contains("bar")));
+}
+
+#[test]
 fn members_lists_fields() {
     let hits = find(Cmd::Members("Widget".into()));
     assert_eq!(hits.len(), 1, "Widget has one field");

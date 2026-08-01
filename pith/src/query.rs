@@ -66,6 +66,19 @@ fn parse_with(lang: Lang, src: &str) -> Option<Tree> {
 pub struct Prepared {
     pub cmd: Cmd,
     queries: HashMap<Lang, Query>,
+    /// Compiled matcher for `grep --regex`. `None` ⇒ literal substring search (the default).
+    pub re: Option<regex::Regex>,
+}
+
+impl Prepared {
+    /// Compile the grep pattern as a regex, replacing the literal matcher. Call after
+    /// `prepare*` when `--regex` is set. Returns the compile error for the CLI to report.
+    pub fn with_regex(&mut self) -> Result<(), regex::Error> {
+        if let Cmd::Grep(pat) = &self.cmd {
+            self.re = Some(regex::Regex::new(pat)?);
+        }
+        Ok(())
+    }
 }
 
 /// Compile the command's query for every language up front.
@@ -84,7 +97,7 @@ pub fn prepare_for(cmd: Cmd, langs: &[Lang]) -> Prepared {
             }
         }
     }
-    Prepared { cmd, queries }
+    Prepared { cmd, queries, re: None }
 }
 
 /// Search one already-read file (its `lang` decided from the path).
@@ -92,7 +105,7 @@ pub fn search_file(path: &str, src: &str, lang: Lang, prep: &Prepared, opts: &Op
     let mut hits = Vec::new();
 
     if let Cmd::Grep(pat) = &prep.cmd {
-        grep(src.as_bytes(), path, pat, &mut hits);
+        grep(src.as_bytes(), path, pat, prep.re.as_ref(), &mut hits);
         return hits;
     }
 
@@ -513,10 +526,16 @@ fn dispatch(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &st
     });
 }
 
-fn grep(src: &[u8], path: &str, pat: &str, hits: &mut Vec<Hit>) {
+/// Literal (default) or regex (`re` set) line search. Same output contract either way:
+/// one hit per matching line, col at the match start.
+fn grep(src: &[u8], path: &str, pat: &str, re: Option<&regex::Regex>, hits: &mut Vec<Hit>) {
     let s = std::str::from_utf8(src).unwrap_or("");
     for (i, raw) in s.lines().enumerate() {
-        if let Some(col) = raw.find(pat) {
+        let col = match re {
+            Some(re) => re.find(raw).map(|m| m.start()),
+            None => raw.find(pat),
+        };
+        if let Some(col) = col {
             hits.push(Hit::new(path, i + 1, col + 1, Kind::Grep, src_line(src, i)));
         }
     }

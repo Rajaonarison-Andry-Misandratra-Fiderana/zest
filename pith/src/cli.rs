@@ -36,6 +36,7 @@ COMMANDS
     path   <from> <to>   shortest direct-call chain from one function to another
     impact <fn>          every function that transitively reaches fn + test coverage
     grep   <pattern>     literal substring fallback, same output contract
+                         (add --regex for alternation a|b|c, char classes, anchors)
 
   SUBSTRATE VERBS (deterministic ground-truth, for agents)
     brief  <sym>                 ONE-CALL dossier: sig+doc, calls, callers, blast radius
@@ -62,6 +63,7 @@ OPTIONS
     --since <ref>        only files changed since a git ref (review/verify scope)
     --path <substr>      restrict to paths containing <substr>
     --json               JSONL output (one object per line, trailing {"more":N})
+    --regex, -E          grep: treat <pattern> as a regex (default is literal)
     --body-file F        apply: file with the replacement body (or pipe on stdin)
     --check "cmd"        apply: run cmd after the edit; roll back on non-zero exit
     --dry-run            apply: print the change, don't write
@@ -126,6 +128,7 @@ pub fn run(args: &[String]) -> i32 {
                 opts.path_glob = args.get(i).cloned();
             }
             "--json" => opts.json = true,
+            "--regex" | "-E" => opts.regex = true,
             "--body-file" => {
                 i += 1;
                 opts.body_file = args.get(i).cloned();
@@ -267,7 +270,13 @@ pub fn run(args: &[String]) -> i32 {
         s.dedup();
         s
     };
-    let prep = query::prepare_for(cmd, &present);
+    let mut prep = query::prepare_for(cmd, &present);
+    if opts.regex {
+        if let Err(e) = prep.with_regex() {
+            eprintln!("pith grep: invalid regex: {}", e);
+            return 2;
+        }
+    }
     let skipped = AtomicUsize::new(0);
     let hits: Vec<model::Hit> = files
         .par_iter()

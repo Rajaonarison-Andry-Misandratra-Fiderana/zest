@@ -81,6 +81,7 @@ pub struct Opts {
     pub dry_run: bool,     // apply: show the change, don't write
     pub use_decl: bool,    // apply: replace the whole definition, not just the body
     pub roots: Vec<String>, // dead/reachable: extra entry-point roots (--root, repeatable)
+    pub regex: bool,       // grep: treat pattern as a regex (alternation a|b|c, char classes, …)
 }
 
 impl Default for Opts {
@@ -99,6 +100,7 @@ impl Default for Opts {
             dry_run: false,
             use_decl: false,
             roots: Vec::new(),
+            regex: false,
         }
     }
 }

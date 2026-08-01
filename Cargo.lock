@@ -128,6 +128,7 @@ dependencies = [
  "ignore",
  "libc",
  "rayon",
+ "regex",
  "tree-sitter",
  "tree-sitter-c",
  "tree-sitter-cpp",
