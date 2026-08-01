@@ -81,6 +81,44 @@ fn expand_resolves_macros_and_evaluates() {
 }
 
 #[test]
+fn trace_splits_writers_and_readers_across_roots() {
+    // Two "repos" coupled only by a shared cache-file path held in a #define.
+    let base = std::env::temp_dir().join("pith_trace");
+    let _ = fs::remove_dir_all(&base);
+    let comp = base.join("compositor");
+    let shell = base.join("shell");
+    fs::create_dir_all(&comp).unwrap();
+    fs::create_dir_all(&shell).unwrap();
+    fs::write(
+        comp.join("ipc.c"),
+        "#define BAR_STATE_PATH \"/run/bar-state\"\n\
+         void pub(void){ FILE*f=fopen(BAR_STATE_PATH,\"w\"); fprintf(f,\"x\"); }\n",
+    )
+    .unwrap();
+    fs::write(
+        shell.join("watch.c"),
+        "#define BAR_STATE_PATH \"/run/bar-state\"\n\
+         void watch(int i){ inotify_add_watch(i, BAR_STATE_PATH, IN_MODIFY);\n\
+         FILE*f=fopen(BAR_STATE_PATH,\"r\"); fgets(b,9,f); }\n",
+    )
+    .unwrap();
+
+    let out = Command::new(bin())
+        .current_dir(&comp)
+        .args(["trace", "bar-state", "--root", "../shell"])
+        .output()
+        .unwrap();
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "trace stderr: {}", String::from_utf8_lossy(&out.stderr));
+    // Writer in the compositor, readers in the shell; #define lines are NOT counted.
+    assert!(s.contains("WRITERS (1)"), "expected 1 writer:\n{}", s);
+    assert!(s.contains("READERS (2)"), "expected 2 readers:\n{}", s);
+    assert!(s.contains("ipc.c:2"), "writer site missing:\n{}", s);
+    assert!(s.contains("../shell/watch.c"), "cross-repo reader missing:\n{}", s);
+    assert!(!s.contains("#define"), "#define declaration must not be an access:\n{}", s);
+}
+
+#[test]
 fn verify_exists_confirms_real_refutes_hallucinated() {
     let d = repo("exists");
     assert_eq!(run(&d, &["verify", "exists", "add"]).status.code(), Some(0));

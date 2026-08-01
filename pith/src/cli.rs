@@ -44,6 +44,9 @@ COMMANDS
                                  + test coverage — decide in one look, not five queries
     expand <macro|expr>          resolve object-like #defines transitively + eval the
                                  integer math: `expand 'TH_BAR_H + TH_GAP*2'` → a number
+    trace  <path-substr>         writers vs readers of a file path, across repos — the
+                                 cross-process link a single-repo call graph can't see;
+                                 add --root DIR (repeatable) for the other binary's repo
     symbols <substr>             every defined symbol whose name contains <substr>
                                  (fns, types, macros, struct fields, enum constants)
     verify exists <sym>          is the symbol defined? (catch a hallucinated symbol)
@@ -164,7 +167,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
-    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand") {
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace") {
         let pairs = walk::collect_pairs(Path::new("."), &opts);
         let code = match cmd_name.as_str() {
             "symbols" | "sym" => match positional.first() {
@@ -195,6 +198,22 @@ pub fn run(args: &[String]) -> i32 {
                     2
                 } else {
                     verbs::run_expand(&pairs, &positional.join(" "), &opts)
+                }
+            }
+            "trace" => {
+                if positional.is_empty() {
+                    eprintln!("pith trace <path-substr> [--root DIR …]   writers vs readers of a file path");
+                    2
+                } else {
+                    // Cross-process: fold in each extra repo root so a cache file written in
+                    // one binary and read in another is traced end to end.
+                    let mut all = pairs.clone();
+                    for r in &opts.roots {
+                        // collect_pairs already labels each file with its root-relative path
+                        // (e.g. ../shell/watch.c), so the two repos stay distinguishable.
+                        all.extend(walk::collect_pairs(Path::new(r), &opts));
+                    }
+                    verbs::run_trace(&all, &positional[0], &opts)
                 }
             }
             "verify" => verbs::run_verify(&pairs, &positional, &opts),

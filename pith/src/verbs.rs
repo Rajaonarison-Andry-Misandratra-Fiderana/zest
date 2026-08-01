@@ -592,6 +592,152 @@ pub fn run_history(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     0
 }
 
+// ── trace ────────────────────────────────────────────────────────────────────
+
+/// One side of a file-path coupling.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Writer,
+    Reader,
+    Unknown,
+}
+
+/// `trace <path-substr>` — the writers vs readers of a file path, across repos. Two
+/// binaries coupled by a cache file (compositor writes it, shell reads it via inotify) are
+/// invisible to any single-repo call graph; this follows the LINK — the shared path string —
+/// instead. Aliases (a `#define`/const holding the path) are resolved so the real open sites
+/// are found, not just the literal. Each site is classified writer/reader by the I/O API in
+/// its immediate neighbourhood; ambiguous sites are listed UNCLASSIFIED, never guessed.
+///
+/// `pairs` should already span every root (cwd + each `--root`); the caller merges them.
+pub fn run_trace(pairs: &Files, needle: &str, opts: &Opts) -> i32 {
+    // 1. Alias discovery: symbols whose string value carries the path. `#define CACHE "…"`
+    //    or `const char *cache = "…"` — the open sites use the NAME, not the literal.
+    let def_re = regex::Regex::new(r#"#\s*define\s+([A-Za-z_]\w*)\s+"([^"]*)""#).unwrap();
+    let asn_re = regex::Regex::new(r#"([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*=\s*"([^"]*)""#).unwrap();
+    let mut aliases: Vec<String> = Vec::new();
+    for (_, src, _) in pairs {
+        for re in [&def_re, &asn_re] {
+            for c in re.captures_iter(src) {
+                if c[2].contains(needle) && !aliases.contains(&c[1].to_string()) {
+                    aliases.push(c[1].to_string());
+                }
+            }
+        }
+    }
+
+    // 2. Every line that names the path or one of its aliases, classified by nearby I/O.
+    let mut sites: Vec<(String, usize, String, Role)> = Vec::new();
+    for (label, src, _) in pairs {
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, raw) in lines.iter().enumerate() {
+            let names_path = raw.contains(needle);
+            let names_alias = aliases.iter().any(|a| contains_word(raw, a));
+            if !names_path && !names_alias {
+                continue;
+            }
+            // The alias/path DECLARATION (`#define X "…"`, `char *x = "…"`) is not itself
+            // an access — skip it so it doesn't pollute the reader/writer split. An inline
+            // `fopen("…path…", …)` has no `= "…"`, so it is (correctly) kept.
+            let is_decl = def_re.is_match(raw)
+                || asn_re.captures(raw).map_or(false, |c| c[2].contains(needle));
+            if is_decl {
+                continue;
+            }
+            let lo = i.saturating_sub(3);
+            let hi = (i + 4).min(lines.len());
+            let window = lines[lo..hi].join("\n");
+            sites.push((label.clone(), i + 1, raw.trim().to_string(), classify(&window)));
+        }
+    }
+
+    if sites.is_empty() {
+        eprintln!("pith trace: no reference to '{}' (path or a #define/const holding it)", needle);
+        return 1;
+    }
+
+    let of = |role: Role| sites.iter().filter(move |s| s.3 == role);
+    if opts.json {
+        for (label, line, text, role) in &sites {
+            println!(
+                r#"{{"role":"{}","at":"{}:{}","code":"{}"}}"#,
+                role_tag(*role), label, line, text.replace('\\', "\\\\").replace('"', "\\\"")
+            );
+        }
+        return 0;
+    }
+
+    if !aliases.is_empty() {
+        println!("trace \"{}\"  (aliases: {})", needle, aliases.join(", "));
+    } else {
+        println!("trace \"{}\"", needle);
+    }
+    for (title, role) in [("WRITERS", Role::Writer), ("READERS", Role::Reader), ("UNCLASSIFIED", Role::Unknown)] {
+        let group: Vec<_> = of(role).collect();
+        if group.is_empty() {
+            continue;
+        }
+        println!("{} ({})", title, group.len());
+        for (label, line, text, _) in group.iter().take(opts.budget) {
+            println!("  {}:{}  {}", label, line, text);
+        }
+        if group.len() > opts.budget {
+            println!("  … +{} more (raise --budget)", group.len() - opts.budget);
+        }
+    }
+    0
+}
+
+/// Does `line` contain `word` as a whole identifier (not a substring of a longer name)?
+fn contains_word(line: &str, word: &str) -> bool {
+    let b = line.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = line[from..].find(word) {
+        let s = from + rel;
+        let e = s + word.len();
+        let before = s == 0 || !is_ident_byte(b[s - 1]);
+        let after = e == b.len() || !is_ident_byte(b[e]);
+        if before && after {
+            return true;
+        }
+        from = s + 1;
+    }
+    false
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Classify a small source window as a writer, reader, or (when the signals are mixed or
+/// absent) unknown. Substring signals are chosen to be high-confidence I/O markers.
+fn classify(window: &str) -> Role {
+    const WRITE: &[&str] = &[
+        "O_WRONLY", "O_CREAT", "O_TRUNC", "O_APPEND", "O_RDWR", "fprintf", "fwrite",
+        "fputs", "fputc", "ftruncate", "mkstemp", "rename(", "write(", ",\"w\"",
+        ", \"w\"", ",\"a\"", ", \"a\"", "\"w+\"", "\"wb\"", "\"ab\"",
+    ];
+    const READ: &[&str] = &[
+        "O_RDONLY", "fscanf", "fread", "fgets", "getline", "inotify", "IN_MODIFY",
+        "IN_CLOSE_WRITE", "read(", "stat(", "access(", ",\"r\"", ", \"r\"", "\"rb\"", "\"r+\"",
+    ];
+    let w = WRITE.iter().any(|s| window.contains(s));
+    let r = READ.iter().any(|s| window.contains(s));
+    match (w, r) {
+        (true, false) => Role::Writer,
+        (false, true) => Role::Reader,
+        _ => Role::Unknown, // both (ambiguous) or neither (no I/O nearby)
+    }
+}
+
+fn role_tag(r: Role) -> &'static str {
+    match r {
+        Role::Writer => "writer",
+        Role::Reader => "reader",
+        Role::Unknown => "unknown",
+    }
+}
+
 // ── expand ───────────────────────────────────────────────────────────────────
 
 /// `expand <macro|expr>` — resolve C/C++ object-like `#define`s transitively and
