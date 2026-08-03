@@ -4,38 +4,46 @@
 
 use std::path::Path;
 
-/// The AI brief `zest install` drops into a project — tight, imperative, intuitive.
-pub const ZEST_MD: &str = r#"# Using zest in this project
+/// The AI brief `zest install` drops into a project — tight, imperative, mandatory.
+pub const ZEST_MD: &str = r#"# Using zest in this project — MANDATORY
 
-**zest is installed. Reach for it BEFORE grep / find / Read for any structural code
-question.** It is a deterministic local CLI (C, C++, Rust, JS, TS/TSX, PHP) — exact AST
-+ git, no LLM, no index, sub-0.2s, real exit codes. One binary, three tools.
+**zest is installed and is the REQUIRED first tool for every structural code question in
+this repo.** Deterministic local CLI (C, C++, Rust, JS, TS/TSX, PHP) — exact AST + git,
+no LLM, no index, sub-0.2s, real exit codes. One binary, three tools.
 
-## Rule: same question → ONE tool
+## Hard rule (not optional)
 
-- **FIRST LOOK on any symbol or bug → `zest <symbol>`** (identical to `zest magnus
-  <symbol>`). ONE call is the whole decision board: signature + doc, callees, callers,
-  blast radius, tested?, callback wiring, last change, runtime state — plus **DECIDE
-  hints** that turn each fact into the next action. Read the board, decide, act.
-- **Locate / extract → `zest pith <cmd>`**: `brief` (one-call dossier) · `show <sym>`
-  (verbatim body — kills a Read) · `calls` · `callers` · `writes` · `dispatch`
-  (callback wiring grep misses) · `members` · `path A B` · `impact` · `sig` · `refs` ·
-  `cochange` (files that historically change together — coupling git shows, code can't).
-- **Prove before you cite → `zest pith verify exists|calls|writes|cite …`.**
-  Exit 1 = REFUTED = you are wrong. Fix the claim; never ship an unproven one.
-- **Edit safely → `zest pith apply <sym> --body-file F --check "<build/test>"`.**
-  The byte range comes from the AST (no line drift); the edit auto-rolls-back if the
-  check fails — so you never leave a broken file.
-- **Runtime, not code → `zest rind why <service>`.** If a service is FAILED, fix the
-  process first; don't edit code blind.
+Before you run `grep`, `rg`, `find`, `sed`, or open a file to read code — **STOP**. If the
+question is about code *structure*, zest answers it in ONE call. Reaching for
+grep/find/Read first on a structural question is a defect in this project, not a style
+choice. Same question → one zest call → act.
 
-## Do / Don't
+| About to… | Do this instead |
+|---|---|
+| grep a symbol to see what it is | `zest <symbol>` — full board: sig, callers, callees, blast radius, tested?, wiring, last change |
+| grep `fn X(` / `X(` to find callers | `zest pith callers X` — names the caller, not raw lines |
+| read a whole file for one function | `zest pith show X` — verbatim body, kills the Read |
+| grep to check a name exists | `zest pith verify exists X` — exit 1 = no (catches typos grep's substring match hides) |
+| assume "A calls B" | `zest pith verify calls A B` — exit 1 = REFUTED = you are wrong |
+| eyeball a struct's / class's fields | `zest pith members X` — exact list |
+| find dead / unreachable code | `zest pith dead` — **grep CANNOT compute this** |
+| find callback / ops-table wiring | `zest pith dispatch X` — **grep CANNOT see this** |
+| trace writers vs readers of a path | `zest pith writes X` / `zest pith trace X` |
 
-- Don't grep to check a symbol exists → `zest pith verify exists <sym>`.
-- Don't Read a whole file for one function → `zest pith show <sym>`.
-- Don't claim "A calls B" unproven → `zest pith verify calls A B`.
-- Trust exit codes: **0** found · **1** not-found / refuted / dead · **2** usage.
-- Full brief any time: `zest guide`.
+## Non-negotiable
+
+- **Never cite a fact you did not prove.** Run `zest pith verify …` before any structural
+  claim. Exit 1 = REFUTED — fix the claim, never ship it.
+- **Never Read a whole file for one symbol** → `zest pith show <sym>`.
+- **Trust exit codes everywhere:** `0` found/healthy · `1` not-found/refuted/dead · `2` usage.
+- **Edit safely:** `zest pith apply <sym> --body-file F --check "<build/test>"` — AST byte
+  range (no line drift), auto-rollback if the check fails. Never leave a broken file.
+- **Runtime, not code:** `zest rind why <service>` — 1-line verdict before editing blind.
+- **Full cheat-sheet:** `zest guide`.
+
+grep/find are a fallback for literal-text search only. For anything about how the code
+fits together — callers, callees, reachability, wiring, membership, existence — **zest
+first, always.**
 "#;
 
 /// The pointer block written into CLAUDE.md / AGENTS.md, fenced by markers so it can be
@@ -44,7 +52,7 @@ const MARK_START: &str = "<!-- zest:start -->";
 const MARK_END: &str = "<!-- zest:end -->";
 fn pointer_block() -> String {
     format!(
-        "{}\n**Code navigation — use `zest` first.** This project ships [zest.md](zest.md): before grep/find/Read for any structural question, use zest. FIRST LOOK on any symbol: `zest <symbol>`. Prove claims: `zest pith verify …`. See zest.md for the loop.\n{}",
+        "{}\n## 🔴 Code navigation — zest is MANDATORY in this repo\nThis project ships [zest.md](zest.md). **Before any grep/find/Read on a structural code question, use `zest`** — it is the required first tool, not an option. Reaching for grep/find/Read first on a structural question is a defect here.\n- First look at any symbol → `zest <symbol>` (one-call board: sig, callers, callees, blast radius, tested?, wiring).\n- Locate / extract → `zest pith show|callers|callees|members|impact <sym>`.\n- **Never cite an unproven fact** → `zest pith verify exists|calls|writes …` (exit 1 = you are wrong).\n- Trust exit codes: 0 found · 1 not-found/refuted/dead · 2 usage.\n\ngrep/find are a fallback for literal-text search only. Full loop in [zest.md](zest.md).\n{}",
         MARK_START, MARK_END
     )
 }
@@ -61,7 +69,15 @@ pub fn install() -> i32 {
 
     // 2. Wire a pointer into an agent-instruction file. Update every one that already
     //    exists; if none does, create AGENTS.md (the cross-tool convention).
-    let candidates = ["CLAUDE.md", "AGENTS.md", ".cursorrules", ".github/copilot-instructions.md"];
+    let candidates = [
+        "CLAUDE.md",
+        "AGENTS.md",
+        "GEMINI.md",
+        ".cursorrules",
+        ".clinerules",
+        ".windsurfrules",
+        ".github/copilot-instructions.md",
+    ];
     let existing: Vec<&str> = candidates.iter().copied().filter(|p| Path::new(p).exists()).collect();
     let block = pointer_block();
 

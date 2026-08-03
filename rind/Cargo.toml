@@ -2,6 +2,8 @@
 name = "rind"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest"
 description = "Runtime probe for AI agents: why is a service/process dead or misbehaving — a 1-line deterministic verdict, not 500 lines of logs."
 
 # No dependencies — just std + shelling out to systemctl/journalctl and reading /proc.

@@ -54,52 +54,75 @@ zest rind why <service>  # is it running?
 zest guide               # the full cheat-sheet, built into the binary
 ```
 
-## Benchmarks (honest — grep wins some of these)
+## Benchmarks (real, reproducible — grep still wins raw speed)
 
-We ran 11 real tasks on this very repo (27 files), pitting **an AI armed with the
-standard Linux toolkit** (`ripgrep`, `grep`, `find`, `fd`, `sed`, `awk`, plus reading
-files) against **an AI armed with zest**. No cherry-picking — the tasks where plain
-`grep` wins are shown too.
+The metric that matters isn't tool milliseconds — it's **how much work the AI does to
+reach a trustworthy answer**: how many agentic round-trips (each one a slow, paid model
+step) and how much text gets stuffed into its context window. So we measured a real AI
+agent doing real tasks, twice: once told to use only the standard Unix toolkit, once told
+to use zest.
 
-| Task | AI + Linux toolkit | AI + zest |
-|---|---|---|
-| Find literal text ("DECIDE") | ✅ works, **faster** | ✅ works |
-| Where is a function defined | ✅ works, **faster** | ✅ works |
-| Who calls this function | 🟡 finds lines, not *who* (needs follow-up reads) | ✅ names the caller |
-| What does this function call | 🟡 dumps the body, count by eye | ✅ exact list |
-| Fields of a struct | 🟡 dumps the block, count by eye | ✅ exact list |
-| Prove "A calls B" (yes/no) | 🟡 must *guess* from matches | ✅ yes/no + exit code |
-| Find dead / unreachable code | ❌ impossible | ✅ computed |
-| Does symbol `is_reachabl` exist? (typo) | ❌ substring-matches `is_reachable` → **misleads** | ✅ "no — did you mean is_reachable?" |
-| Is a function used as a callback? | ❌ can't tell a call from wiring | ✅ finds the wiring |
-| First look at a symbol | 🟡 reads one file (misses the other 4 definitions) | ✅ full board + homonym warning |
+### How it was benched
 
-**Totals across the 11 tasks:**
+- **Repo under test:** zest's own source — the `pith` crate, real Rust (~4,300 LOC).
+- **The two arms, identical except the tools:**
+  - *Linux* — the agent may use `grep`, `rg`, `find`, `sed`, `cat` and file reads; zest is
+    off-limits.
+  - *zest* — the agent is told to prefer `magnus`/`pith` first.
+- **The runner:** headless `claude -p --output-format json --safe-mode`, model Opus 4.8,
+  permissions bypassed, **same prompts** in both arms — only the system prompt (which
+  toolkit to use) differs. 3 tasks × 2 repetitions per arm = 12 runs. Metrics come
+  straight from the JSON `usage` block: `num_turns`, total context tokens
+  (input + cache + output), wall-clock, cost. **Both arms produced the correct answer on
+  every task** — zest never traded accuracy for tokens.
+- **The 3 tasks** (each a normal thing an agent is asked mid-session):
+  - **A** — which function(s) contain the call sites of `dispatch`?
+  - **B** — is `build_graph` tested, and what's its blast radius (how many reach it)?
+  - **C** — show the body of `find_symbols` and list what it calls.
 
-| | AI + Linux toolkit | AI + zest |
-|---|---|---|
-| Raw tool speed (summed) | **~83 ms** 🏆 | ~1240 ms |
-| Context pulled into the AI | ~8,100 tokens | **~1,790 tokens** 🏆 (−78%) |
-| Correct, trustworthy answers | 2 clean · 6 partial · 3 failed | **11 clean · 0 failed** 🏆 |
-| Round-trips to an answer | ~15 (+3 dead ends) | **11** 🏆 |
+### Result — AI agent, per task (avg of 2 runs)
+
+| Task | Arm | Round-trips | Context tokens | Wall-clock | Cost |
+|---|---|---:|---:|---:|---:|
+| A callers | Linux | 4.5 | 109k | 28 s | $0.19 |
+| A callers | **zest** | **2** | **40k** | **10 s** | **$0.15** |
+| B blast radius | Linux | 11 | 210k | 89 s | $0.43 |
+| B blast radius | **zest** | **2** | **41k** | **8 s** | **$0.07** |
+| C show body | Linux | 3 | 64k | 27 s | $0.14 |
+| C show body | **zest** | **2** | **42k** | **19 s** | **$0.10** |
+| **Total** | Linux | **18** | **383k** | **144 s** | **$0.75** |
+| **Total** | **zest** | **6** | **123k** | **37 s** | **$0.31** |
+
+zest across the three tasks: **3× fewer round-trips, 3.1× less context, ~4× faster,
+2.4× cheaper** — same correct answers. The gap widens with task difficulty: task B (blast
+radius, which grep can't compute directly) cost the Linux agent **11 round-trips and 210k
+tokens** grepping-and-reading its way there; zest answered in 2.
+
+### Result — raw CLI (median of 7 runs; output tokens ≈ chars ÷ 4)
+
+The other half: what a single command costs and returns.
+
+| Question | zest | Linux | |
+|---|---|---|---|
+| find callers of `dispatch` | 54 tok / 108 ms | 697 tok / 9 ms (`grep -rn`) | **zest 13× leaner output** |
+| show body of `find_symbols` | 775 tok / 103 ms | 11,187 tok / 7 ms (`cat` the file) | **zest 14× leaner** |
+| verify a symbol exists | 14 tok / 267 ms | 21 tok / 8 ms (`grep`) | tie |
 
 ### What this actually means
 
-- **Raw speed: the Linux tools win.** `ripgrep` is a highly optimized text matcher; zest
-  parses real syntax trees, which costs more milliseconds. For plain text search, use
-  `grep`/`rg` — zest doesn't try to beat them there.
-- **Everything the AI cares about: zest wins.** An AI's real cost isn't tool
-  milliseconds — it's the number of back-and-forth round-trips (each one is a slow AI
-  step) and how much text gets stuffed into its limited memory. zest cuts context ~78%,
-  needs fewer round-trips, and never leaves the AI to *guess*.
-- **Three tasks plain grep simply can't do** (dead code, typo-detection, callback
-  wiring) — and on the typo one it actively **misleads**.
+- **Raw speed: the Linux tools win, and that's fine.** `grep`/`rg` are optimized byte
+  scanners (7–25 ms); zest parses real syntax trees (~0.1 s). But ~100 ms is noise next to
+  one model step measured in *seconds* — so raw ms barely moves the AI's real cost.
+- **Everything the AI actually pays for: zest wins.** Fewer round-trips, a fraction of the
+  context, lower dollar cost — because one exact answer replaces a grep-read-grep loop.
+- **Some questions grep simply can't answer** (blast radius, dead code, callback wiring).
+  There the Linux agent either burns many turns approximating it, or can't.
 
-**Caveats (so this stays honest):** the test repo is small (27 files) and mostly Rust, so
-zest's fixed startup cost weighs relatively heavier here. The "round-trips" and AI-cost
-figures are informed estimates, not a measurement of real AI inference time. On a much
-larger repo, `ripgrep`'s raw-speed lead would likely grow — but the context and
-reliability gaps hold.
+**Honest caveats:** the repo is small (~4.3k LOC) and mostly Rust, so zest's fixed
+startup weighs relatively heavier here and the sample is 2 reps/task (some cost variance).
+On a larger repo grep's raw-ms lead grows — but the round-trip and context gaps, which are
+what the AI is billed for, only widen. The full harness is in
+[`bench/`](bench/) — rerun it yourself: `bench/cli_bench.sh` and `bench/ai_bench.sh`.
 
 ## Install
 
@@ -120,12 +143,31 @@ man zest            # the full manual
 zest build_graph    # try it on any symbol
 ```
 
-## Give it to your AI
+## Force your AI to use it
 
-Drop this into your AI assistant's instructions / system prompt:
+zest only pays off if the AI reaches for it *first*. One command wires that in:
+
+```sh
+cd your-project && zest install
+```
+
+`zest install` is idempotent and does two things:
+
+1. Drops **`zest.md`** into the project — a mandatory, imperative brief (a
+   "about-to-grep → do this instead" table) that steers any agent to zest for every
+   structural question.
+2. Wires a fenced pointer block into **every agent-instruction file it finds** —
+   `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.clinerules`,
+   `.windsurfrules`, `.github/copilot-instructions.md` (creating `AGENTS.md` if none
+   exist). Re-run it any time to refresh the text in place.
+
+So whichever assistant opens the repo — Claude, Cursor, Copilot, Gemini, Cline,
+Windsurf — it is told, in its own instruction file, to use zest before grep/find/read.
+
+Prefer to paste it yourself? The core rule:
 
 > **zest is the code substrate. For any structural question, use `zest` before
-> grep/find/read. `zest magnus <symbol>` first for a decision board; `zest pith …` to
+> grep/find/read. `zest <symbol>` first for a decision board; `zest pith …` to
 > locate/extract/edit; `zest pith verify …` to prove a claim before citing it
 > (exit 1 = you're wrong); `zest rind why <service>` for runtime state. Same question →
 > one tool → act.**

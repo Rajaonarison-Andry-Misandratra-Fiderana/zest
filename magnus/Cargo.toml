@@ -2,6 +2,8 @@
 name = "magnus"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest"
 description = "Decision board for AI agents: aggregates pith + rind into one mind-map + rule-derived DECIDE hints, so the agent connects facts to action in one read."
 
 # magnus links pith + rind as libraries and gathers in-process: ONE repo walk + ONE

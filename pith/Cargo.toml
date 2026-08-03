@@ -2,6 +2,8 @@
 name = "pith"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest"
 description = "Token-cheap, AST-aware code search for AI agents. C-first, indexless."
 
 [dependencies]

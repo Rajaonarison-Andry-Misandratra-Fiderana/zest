@@ -2,6 +2,8 @@
 name = "zest"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest"
 description = "The zest multiplexer: one command over the three agent tools — `zest magnus|pith|rind …`. Dispatches in-process to each tool's library entry point."
 
 [[bin]]
