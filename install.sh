@@ -3,6 +3,21 @@
 # (plus the three standalone tools for back-compat).
 set -eu
 cd "$(dirname "$0")"
+
+# Preflight: fail early with a fix, not a cryptic "command not found".
+command -v cargo >/dev/null 2>&1 || {
+    echo "zest: needs a Rust toolchain (cargo) — not found." >&2
+    echo "      install:  https://rustup.rs" >&2
+    echo "      or:       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
+    exit 1
+}
+command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1 || {
+    echo "zest: needs a C compiler (cc/gcc) to build the tree-sitter grammars — not found." >&2
+    echo "      Debian/Ubuntu: sudo apt install build-essential" >&2
+    echo "      Fedora: sudo dnf install gcc   ·   Arch: sudo pacman -S gcc" >&2
+    exit 1
+}
+
 PREFIX="${PREFIX:-$HOME/.local}"; BINDIR="$PREFIX/bin"
 echo "zest: building zest + pith + rind + magnus (release)…"
 cargo build --release --workspace

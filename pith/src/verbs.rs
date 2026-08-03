@@ -278,7 +278,7 @@ pub fn run_apply(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
 pub fn run_brief(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     // Signature + doc, reusing the sig engine (gated + fast).
     let sig_prep = query::prepare(Cmd::Sig(sym.to_string()));
-    let mut sig_hit: Option<pith_hit> = None;
+    let mut sig_hit: Option<PithHit> = None;
     for (label, src, lang) in pairs {
         for h in query::search_file(label, src, *lang, &sig_prep, opts) {
             if h.rank == 0 {
@@ -345,7 +345,7 @@ pub fn run_brief(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     0
 }
 
-type pith_hit = (String, usize, String, Option<String>);
+type PithHit = (String, usize, String, Option<String>);
 
 fn cap_join(names: &[&str], n: usize) -> String {
     if names.len() > n {
