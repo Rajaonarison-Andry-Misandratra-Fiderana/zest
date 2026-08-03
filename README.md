@@ -126,6 +126,35 @@ what the AI is billed for, only widen. The full harness is in
 
 ## Install
 
+### Prerequisites
+
+zest builds from source. On a fresh Linux you need three things — the C compiler is the
+easily-missed one (zest is Rust, but the tree-sitter grammars it parses with are C, so the
+build needs a C compiler):
+
+| Need | Why | Debian / Ubuntu | Fedora | Arch |
+|---|---|---|---|---|
+| **Rust toolchain** (`cargo`) | builds everything | [rustup.rs](https://rustup.rs) | [rustup.rs](https://rustup.rs) | `pacman -S rust` |
+| **C compiler** (`cc`/`gcc`) | compiles the tree-sitter grammars | `apt install build-essential` | `dnf install gcc` | `pacman -S gcc` |
+| **git** | clone + pith's history/blame/cochange features | `apt install git` | `dnf install git` | `pacman -S git` |
+
+Already present on any normal distro (no action needed, just noted):
+
+- **systemd** (`systemctl` / `journalctl`) — used by `rind` for service state. Without it
+  `rind` still works in degraded mode (scans `/proc` for the process); `pith`/`magnus` are
+  unaffected.
+- `sh` (for `pith apply --check`), `man-db` (optional, for `man zest`).
+- A network connection at build time — `cargo` fetches the crates.
+
+Fresh Ubuntu, zero to operational:
+
+```sh
+sudo apt update && sudo apt install -y build-essential git
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh && . "$HOME/.cargo/env"
+```
+
+### Build & install
+
 ```sh
 git clone https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest && cd zest
 ./install.sh
@@ -133,15 +162,17 @@ git clone https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest && cd 
 
 This builds everything and installs `zest` (plus `pith`, `rind`, `magnus`) into
 `~/.local/bin`, along with a `man zest` page and shell completions (bash / zsh / fish).
-Install elsewhere with `PREFIX=/usr/local ./install.sh`.
-
-You need a **Rust toolchain** (`cargo`). Nothing else — no services, no index, no config.
+Install elsewhere with `PREFIX=/usr/local ./install.sh`. No database, no daemon, no config.
 
 ```sh
 zest guide          # the cheat-sheet
 man zest            # the full manual
 zest build_graph    # try it on any symbol
 ```
+
+> **Windows:** no native support yet — use **WSL** (`./install.sh` just works there), or
+> build manually with `cargo build --release --workspace` and copy the `.exe`s onto your
+> PATH. Note `rind`'s service probe is Linux-only.
 
 ## Force your AI to use it
 
