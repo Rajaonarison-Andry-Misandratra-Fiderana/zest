@@ -77,6 +77,8 @@ zest pith bundle  "A B C"        show several symbols in one pass
 zest pith refs    <name>         every reference to a symbol
 zest pith members <struct>       fields of a struct/union, one per line
 zest pith symbols <substr>       every defined symbol whose name contains <substr>
+zest pith expand  <macro|expr>   resolve #defines transitively AND evaluate the integer
+                                 math: `expand 'TH_BAR_H + TH_GAP*2'` → a number
 ```
 
 **Trace flow**
@@ -86,12 +88,25 @@ zest pith calls    <fn> [--arg Y]   call SITES of fn — where fn is invoked (--
 zest pith callees  <fn>             functions fn ITSELF calls (complement of `calls`)
 zest pith callers  <fn>             call sites, each labelled with its enclosing fn
 zest pith writes   <name> [--values]   mutations of a var/field (--values = distinct RHS)
+zest pith reads    <name>           references that are NOT mutations — who CONSUMES it
+                                    (writes + reads together = the full story of a piece
+                                    of state; writes alone only ever told half)
 zest pith dispatch <fn>             where fn is used as a VALUE (callback wiring grep misses)
 zest pith path     <from> <to>      shortest direct-call chain
 zest pith impact   <fn>             every fn that transitively reaches fn + test coverage
 zest pith dead                      functions unreachable from entry points / tests
+zest pith big                       longest definitions, ranked, each with its caller
+                                    count — "what is long here, and who would it break".
+                                    The AST's own extent, so it is exact where a
+                                    brace-counting script is a guess.
+zest pith trace    <path-substr>    writers vs readers of a FILE PATH, across repos
+                                    (--root DIR, repeatable) — the cross-process link a
+                                    single-repo call graph cannot see
 zest pith reachable <fn>            is fn reachable from an entry point? (exit 1 = dead)
-zest pith grep     <pattern>        literal substring fallback, same output contract
+zest pith grep     <pattern>        literal substring fallback, same output contract.
+                                    `--regex` / `-E` enables alternation, char classes
+                                    and anchors — so an AUDIT sweep is one zest call:
+                                    `zest pith grep -E 'popen\(|system\(|_sync\(' --path src/`
 ```
 
 **Prove (catch hallucinations before they ship)**

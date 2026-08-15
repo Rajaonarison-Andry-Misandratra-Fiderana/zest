@@ -28,7 +28,11 @@ choice. Same question → one zest call → act.
 | eyeball a struct's / class's fields | `zest pith members X` — exact list |
 | find dead / unreachable code | `zest pith dead` — **grep CANNOT compute this** |
 | find callback / ops-table wiring | `zest pith dispatch X` — **grep CANNOT see this** |
-| trace writers vs readers of a path | `zest pith writes X` / `zest pith trace X` |
+| ask who WRITES vs who READS state | `zest pith writes X` / `zest pith reads X` |
+| trace writers vs readers of a file path | `zest pith trace X` — crosses process boundaries |
+| ask "what is long / where is the complexity" | `zest pith big` — ranked by AST extent, with caller counts. **Do not hand-roll an awk brace counter** |
+| resolve a `#define` chain / constant math | `zest pith expand 'A + B*2'` — transitive, then evaluated |
+| sweep for a PATTERN, not a symbol | `zest pith grep -E 'popen\(|system\('` — `--regex` is supported |
 
 ## Non-negotiable
 
@@ -130,6 +134,22 @@ pub fn install() -> i32 {
 
 /// Add each generated artifact to `.gitignore` (create it if absent), skipping any line
 /// already present. No-op outside a git repo. Idempotent.
+///
+/// A file git ALREADY TRACKS is never added. Ignoring a tracked path does nothing to git
+/// but reads as "this is disposable", and CLAUDE.md / AGENTS.md are usually checked in on
+/// purpose — they are the team's instructions to their agents, not a local scratch file.
+/// Silently listing them as ignored was actively misleading about what belongs in the
+/// repo.
+fn is_tracked(path: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["ls-files", "--error-unmatch", path])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false)
+}
+
 fn ignore_generated(entries: &[String]) {
     if !Path::new(".git").exists() {
         return; // Not a git repo — nothing to ignore.
@@ -137,8 +157,11 @@ fn ignore_generated(entries: &[String]) {
     let cur = std::fs::read_to_string(".gitignore").unwrap_or_default();
     let present: std::collections::HashSet<&str> =
         cur.lines().map(|l| l.trim()).collect();
-    let missing: Vec<&str> =
-        entries.iter().map(|s| s.as_str()).filter(|e| !present.contains(e)).collect();
+    let missing: Vec<&str> = entries
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|e| !present.contains(e) && !is_tracked(e))
+        .collect();
     if missing.is_empty() {
         return;
     }
@@ -200,7 +223,7 @@ _zest() {
     local cur prev
     cur="${COMP_WORDS[COMP_CWORD]}"
     local tools="magnus pith rind guide install completions man --help --version"
-    local pith_cmds="brief show defs sig refs callers calls writes members bundle dispatch path impact grep symbols verify apply history cochange dead reachable"
+    local pith_cmds="brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply history cochange dead reachable"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$tools" -- "$cur") )
         return
@@ -219,7 +242,7 @@ const ZSH: &str = r#"#compdef zest
 _zest() {
     local -a tools pith_cmds
     tools=(magnus pith rind guide install completions man)
-    pith_cmds=(brief show defs sig refs callers calls writes members bundle dispatch path impact grep symbols verify apply history cochange dead reachable)
+    pith_cmds=(brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply history cochange dead reachable)
     if (( CURRENT == 2 )); then
         _describe -t tools 'zest tool or symbol' tools
         return
@@ -237,7 +260,7 @@ const FISH: &str = r#"# zest fish completion.  Save as ~/.config/fish/completion
 #   zest completions fish | source
 complete -c zest -f
 complete -c zest -n '__fish_use_subcommand' -a 'magnus pith rind guide install completions man' -d 'zest tool'
-complete -c zest -n '__fish_seen_subcommand_from pith' -a 'brief show defs sig refs callers calls writes members bundle dispatch path impact grep symbols verify apply history cochange dead reachable' -d 'pith command'
+complete -c zest -n '__fish_seen_subcommand_from pith' -a 'brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply history cochange dead reachable' -d 'pith command'
 complete -c zest -n '__fish_seen_subcommand_from rind' -a 'why' -d 'runtime state'
 complete -c zest -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish' -d 'shell'
 "#;

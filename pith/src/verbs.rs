@@ -393,6 +393,76 @@ pub fn run_dead(pairs: &Files, opts: &Opts) -> i32 {
     0
 }
 
+/// `big` — the longest function definitions in the repo, ranked, each with how many
+/// call sites reach it.
+///
+/// Answers "which code is long / where does complexity actually sit", which every agent
+/// currently answers by hand-rolling an awk script over brace columns — a heuristic that
+/// breaks on macros, K&R style and nested blocks. This is the AST's own extent, so it is
+/// exact.
+///
+/// Length alone is not a verdict, which is why the caller count is on the same line: a
+/// 200-line function nothing calls is dead weight, a 200-line function forty things call
+/// is the blast radius of every change you make to it. The DECIDE line spells that out.
+pub fn run_big(pairs: &Files, opts: &Opts) -> i32 {
+    let mut defs = query::find_all_defs(pairs);
+    if let Some(pf) = &opts.path_glob {
+        defs.retain(|d| d.path.contains(pf.as_str()));
+    }
+    if opts.count {
+        println!("{}", defs.len());
+        return if defs.is_empty() { 1 } else { 0 };
+    }
+    if defs.is_empty() {
+        eprintln!("pith big: no function definitions found");
+        return 1;
+    }
+    let g = query::build_graph(pairs);
+    let total: usize = defs.iter().map(|d| d.lines).sum();
+    let median = defs[defs.len() / 2].lines;
+    eprintln!(
+        "pith big: {} functions, {} lines of bodies, median {} lines. Longest first.",
+        defs.len(),
+        total,
+        median
+    );
+    let shown = defs.len().min(opts.budget.min(40));
+    for d in defs.iter().take(shown) {
+        let ncallers = g.callers(&d.name).len();
+        if opts.json {
+            println!(
+                r#"{{"symbol":"{}","site":"{}:{}","lines":{},"callers":{}}}"#,
+                d.name, d.path, d.line, d.lines, ncallers
+            );
+        } else {
+            println!("{:>6}  {:>4} callers  {}:{}: {}", d.lines, ncallers, d.path, d.line, d.name);
+        }
+    }
+    if defs.len() > shown {
+        println!("… +{} more (raise --budget)", defs.len() - shown);
+    }
+    if !opts.json {
+        let top = &defs[0];
+        let tc = g.callers(&top.name).len();
+        eprintln!("DECIDE:");
+        eprintln!(
+            "  • longest is {} ({} lines, {} callers) — {}",
+            top.name,
+            top.lines,
+            tc,
+            if tc == 0 {
+                "nothing calls it: check `pith reachable` before spending effort on it"
+            } else if tc >= 10 {
+                "widely called: split it before changing it, the blast radius is real"
+            } else {
+                "few callers: safe to refactor, `pith show` it and start"
+            }
+        );
+        eprintln!("  • long ≠ hot. Confirm it is on a hot path (`pith callers`, `pith impact`) before optimising.");
+    }
+    0
+}
+
 /// `reachable <fn>` — is the function reachable from an entry point? Exit 0 reachable,
 /// 1 unreachable (source-level dead), 2 not defined.
 pub fn run_reachable(pairs: &Files, name: &str, opts: &Opts) -> i32 {

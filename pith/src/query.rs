@@ -723,6 +723,81 @@ pub fn find_symbols(files: &[(String, String, Lang)], needle: &str, exact: bool)
     out
 }
 
+/// One function definition with its extent — the input to `pith big`.
+pub struct DefSize {
+    pub name: String,
+    pub path: String,
+    pub line: usize,
+    pub lines: usize,
+}
+
+/// Every function definition in the file set, with how many lines it spans.
+///
+/// The question this answers is "what is long here?", which is the one thing an agent
+/// cannot get from a symbol query and ends up scripting awk for. Prototypes and
+/// bodiless declarations are skipped — a 1-line prototype is not a finding.
+pub fn find_all_defs(files: &[(String, String, Lang)]) -> Vec<DefSize> {
+    let mut defs_qs: HashMap<Lang, Query> = HashMap::new();
+    for &lang in &Lang::ALL {
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.defs_q()) {
+            defs_qs.insert(lang, q);
+        }
+    }
+    let mut out: Vec<DefSize> = files
+        .par_iter()
+        .flat_map_iter(|(label, src, lang)| {
+            let mut local: Vec<DefSize> = Vec::new();
+            let bytes = src.as_bytes();
+            let dq = match defs_qs.get(lang) {
+                Some(q) => q,
+                None => return local.into_iter(),
+            };
+            let tree = match parse_with(*lang, src) {
+                Some(t) => t,
+                None => return local.into_iter(),
+            };
+            let mut seen: HashSet<(String, usize)> = HashSet::new();
+            run_q(dq, tree.root_node(), bytes, |m, query| {
+                let decl = match cap(m, query, "decl") {
+                    Some(n) => n,
+                    None => return,
+                };
+                let name = match base_ident(decl, bytes, *lang) {
+                    Some((_, s)) => s,
+                    None => return,
+                };
+                let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
+                let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+                let is_proto = hit_cap
+                    .map(|c| query.capture_names()[c.index as usize] == "proto")
+                    .unwrap_or(false);
+                if is_proto || outer.child_by_field_name("body").is_none() {
+                    return; // a declaration has no size worth reporting
+                }
+                let start = outer.start_position().row + 1;
+                let end = outer.end_position().row + 1;
+                if seen.insert((name.clone(), start)) {
+                    local.push(DefSize {
+                        name,
+                        path: label.clone(),
+                        line: start,
+                        lines: end.saturating_sub(start) + 1,
+                    });
+                }
+            });
+            local.into_iter()
+        })
+        .collect();
+    // Longest first; ties broken by site so the ordering is deterministic.
+    out.sort_by(|a, b| {
+        b.lines
+            .cmp(&a.lines)
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    out
+}
+
 /// Does `caller` contain a direct call to `callee`, and where? (for `verify calls`).
 pub fn verify_call(files: &[(String, String, Lang)], caller: &str, callee: &str) -> Option<(String, usize)> {
     let g = build_graph(files);

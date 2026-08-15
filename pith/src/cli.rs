@@ -30,6 +30,7 @@ COMMANDS
     calls  <fn>          call SITES of fn — where fn is invoked (use --arg to filter)
     callees <fn>         functions fn ITSELF calls (the complement of `calls`)
     writes <name>        assignments / ++ / -- / inits that mutate a var or field
+    reads  <name>        references that are NOT mutations — who CONSUMES this state
     members <struct>     fields of a struct/union, one line each
     show   <name>        the verbatim, line-numbered body of a symbol (kills a Read)
     bundle "A B C"       show several symbols in one pass (codegraph-style bundle)
@@ -56,6 +57,8 @@ COMMANDS
     apply  <sym> --body-file F   replace the symbol's body (AST-located), then --check
     history <sym>                commits that changed the symbol's own lines (git -L)
     cochange <file|sym>          files that historically change WITH it (git coupling)
+    big                          longest function bodies, ranked, each with its caller
+                                 count — "what is long here, and who would it break"
     dead                         functions unreachable from main/exports/callbacks/tests (source-level)
     reachable <fn>               is fn reachable from an entry point? (exit 1 if dead)
 
@@ -167,7 +170,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
-    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace") {
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace" | "big" | "long") {
         let pairs = walk::collect_pairs(Path::new("."), &opts);
         let code = match cmd_name.as_str() {
             "symbols" | "sym" => match positional.first() {
@@ -178,6 +181,7 @@ pub fn run(args: &[String]) -> i32 {
                 }
             },
             "dead" => verbs::run_dead(&pairs, &opts),
+            "big" | "long" => verbs::run_big(&pairs, &opts),
             "reachable" => match positional.first() {
                 Some(sym) => verbs::run_reachable(&pairs, sym, &opts),
                 None => {
@@ -254,14 +258,17 @@ pub fn run(args: &[String]) -> i32 {
     // Keep the queried name for a no-match "did you mean" — only for symbol commands
     // (grep is a literal text search; bundle takes several names).
     let query_name = name.clone();
+    let reads_mode = cmd_name == "reads" || cmd_name == "read";
     let suggestable = matches!(
         cmd_name.as_str(),
-        "defs" | "def" | "sig" | "refs" | "ref" | "callers" | "calls" | "call" | "writes" | "write" | "members" | "fields" | "show" | "src" | "dispatch"
+        "defs" | "def" | "sig" | "refs" | "ref" | "reads" | "read" | "callers" | "calls" | "call" | "writes" | "write" | "members" | "fields" | "show" | "src" | "dispatch"
     );
     let cmd = match cmd_name.as_str() {
         "defs" | "def" => Cmd::Defs(name),
         "sig" => Cmd::Sig(name),
         "refs" | "ref" => Cmd::Refs(name),
+        // reads = refs − writes; handled after the file walk (two passes, one subtract).
+        "reads" | "read" => Cmd::Refs(name),
         "callers" => Cmd::Callers(name),
         "calls" | "call" => Cmd::Calls(name),
         "writes" | "write" => Cmd::Writes(name),
@@ -292,6 +299,59 @@ pub fn run(args: &[String]) -> i32 {
     let files = walk::collect(root, &opts);
     let n_files = files.len();
 
+    // `reads` is `refs` minus `writes`: every place the symbol is CONSUMED. Two passes
+    // over the same file set, subtracted by site. Asking "who reads this" is half of
+    // understanding any piece of state, and `writes` alone only ever answered the other
+    // half — so an agent had to diff the two lists by hand, or fall back to grep.
+    if matches!(cmd, Cmd::Refs(_)) && reads_mode {
+        let name = match &cmd {
+            Cmd::Refs(n) => n.clone(),
+            _ => unreachable!(),
+        };
+        let refs = match collect_hits(Cmd::Refs(name.clone()), &files, &opts) {
+            Ok(h) => h,
+            Err(c) => return c,
+        };
+        let writes = match collect_hits(Cmd::Writes(name.clone()), &files, &opts) {
+            Ok(h) => h,
+            Err(c) => return c,
+        };
+        let muted: std::collections::HashSet<(String, usize)> =
+            writes.iter().map(|h| (h.path.clone(), h.line)).collect();
+        let reads: Vec<model::Hit> =
+            refs.into_iter().filter(|h| !muted.contains(&(h.path.clone(), h.line))).collect();
+        if !opts.json && !opts.count {
+            eprintln!("pith reads: references to '{}' that are not mutations ({} write site(s) excluded)", name, muted.len());
+        }
+        let code = output::emit(reads, &opts, n_files);
+        if code == 1 {
+            suggest_near_misses(&name, &opts);
+        }
+        return code;
+    }
+
+    let hits = match collect_hits(cmd, &files, &opts) {
+        Ok(h) => h,
+        Err(c) => return c,
+    };
+
+    let code = output::emit(hits, &opts, n_files);
+    // On a clean miss, offer near-misses so a typo self-corrects instead of dead-ending.
+    // Paid ONLY on failure (exit 1) — the success path stays untouched.
+    if code == 1 && suggestable {
+        suggest_near_misses(&query_name, &opts);
+    }
+    code
+}
+
+/// Run one command over the collected files and return its hits. Extracted so a verb
+/// that needs TWO passes (`reads` = refs − writes) shares exactly the same search path
+/// as a single-pass one — no second, subtly different copy to drift.
+fn collect_hits(
+    cmd: Cmd,
+    files: &[std::path::PathBuf],
+    opts: &model::Opts,
+) -> Result<Vec<model::Hit>, i32> {
     // Compile the command's query ONCE, for the languages actually present. Each worker
     // thread reuses a parser per language (thread-local inside search_file).
     let present: Vec<Lang> = {
@@ -304,7 +364,7 @@ pub fn run(args: &[String]) -> i32 {
     if opts.regex {
         if let Err(e) = prep.with_regex() {
             eprintln!("pith grep: invalid regex: {}", e);
-            return 2;
+            return Err(2);
         }
     }
     let skipped = AtomicUsize::new(0);
@@ -331,7 +391,7 @@ pub fn run(args: &[String]) -> i32 {
             }
             let src = String::from_utf8_lossy(&bytes);
             let label = p.strip_prefix("./").unwrap_or(p).to_string_lossy().to_string();
-            query::search_file(&label, &src, lang, &prep, &opts)
+            query::search_file(&label, &src, lang, &prep, opts)
         })
         .collect();
 
@@ -339,14 +399,7 @@ pub fn run(args: &[String]) -> i32 {
     if n_skipped > 0 {
         eprintln!("pith: warning: {} file(s) unreadable, skipped", n_skipped);
     }
-
-    let code = output::emit(hits, &opts, n_files);
-    // On a clean miss, offer near-misses so a typo self-corrects instead of dead-ending.
-    // Paid ONLY on failure (exit 1) — the success path stays untouched.
-    if code == 1 && suggestable {
-        suggest_near_misses(&query_name, &opts);
-    }
-    code
+    Ok(hits)
 }
 
 /// After a 0-result symbol query, look for defined symbols whose name CONTAINS the query
