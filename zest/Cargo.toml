@@ -14,3 +14,4 @@ path = "src/main.rs"
 magnus = { path = "../magnus" }
 pith = { path = "../pith" }
 rind = { path = "../rind" }
+peel = { path = "../peel" }

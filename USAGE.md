@@ -15,12 +15,13 @@ zest <symbol>              FIRST LOOK shortcut — identical to `zest magnus <sy
 zest magnus <symbol>       FIRST LOOK — one decision board (facts + what to do)
 zest pith   <cmd> …        locate · extract · prove · edit  (C, C++, Rust, JS/TS/TSX, PHP)
 zest rind   why <service>  runtime state (systemd / /proc) in one line
+zest peel   <cmd> <symbol> WHEN it broke — which commit, over git, at symbol level
 zest guide                 print this brief (baked into the binary — no file to fetch)
 ```
 
 If the first word isn't a known tool it's taken as a symbol, so **`zest <symbol>` is
 the shortest FIRST LOOK** — just name what you're chasing. Never call `magnus`, `pith`,
-or `rind` bare — always go through `zest`. One entry point, one thing to allow-list.
+`rind` or `peel` bare — always go through `zest`. One entry point, one thing to allow-list.
 
 These are deterministic local CLIs: exact AST + git + compiler, no LLM, no index,
 sub-0.2s, real exit codes. Use them **before** grep/find/Read for any structural
@@ -41,9 +42,13 @@ question. Spend tokens reasoning, not searching — and never cite an unproven c
 4. **Edit safely — `zest pith apply …`.** AST-located, auto-rollback on a failing check.
 5. **Runtime, not code — `zest rind why <service>`.** If magnus flags a service FAILED,
    fix the _process_ first; don't edit code blind.
+6. **It USED to work — `zest peel suspects <symbol>`.** A regression is a time
+   question, not a code question. peel ranks the recent commits against the symbol
+   and its callers in seconds, and `zest peel regress --test '<cmd>'` proves the
+   winner by bisecting — driverless, it finds its own known-good commit.
 
 Rule: same question → ONE tool. `magnus` to decide, `pith` to act/prove, `rind` for
-the runtime half.
+the runtime half, `peel` for the "since when" half.
 
 ---
 
@@ -144,6 +149,34 @@ zest pith history <sym>          commits that changed the symbol's own lines (gi
 
 ---
 
+## `zest peel` — WHEN did it break (regression finder)
+
+```
+zest peel suspects <symbol>          rank recent commits by blame-worthiness (NO test run)
+zest peel suspects <sym> --since v2  only commits after a rev/date
+zest peel when     <symbol>          commits that changed THIS symbol's lines, newest first
+zest peel blame    <symbol>          who owns its lines today, most lines first
+zest peel regress --test '<cmd>' --symbol <sym>    bisect it, driverless
+```
+
+Reach for it the moment the report contains "it used to work", "since the update",
+"after yesterday's commit" — or when magnus says the symbol changed recently.
+
+* `suspects` is the cheap first pass: seconds, no build, no test. A commit that
+  rewrote the symbol's own lines outranks one that touched a caller's file; huge
+  commits are demoted, small recent ones promoted. Read the top line first.
+* `regress` is the proof. Give it a command whose exit code is the bug (`0` = good,
+  non-zero = bad). It finds a known-good commit by doubling back (HEAD~1, ~2, ~4 …),
+  runs `git bisect run`, **always restores the tree**, then prints the culprit and
+  the hunks that commit landed *inside your symbol*.
+* It refuses to run on a dirty work tree (exit 2) — a bisect checks commits out and
+  would take uncommitted work with it. Commit or stash, then re-run.
+
+Exit codes: `0` found · `1` nothing found / the test already passes / inconclusive ·
+`2` usage, not a repo, or refused. `--json` on every verb.
+
+---
+
 ## `zest rind` — runtime state in one line
 
 ```
@@ -161,5 +194,6 @@ Exit codes: `0` healthy · `1` failed/inactive · `2` not found.
 > **zest is the code substrate. For any structural question use `zest` before
 > grep/find/Read. `zest magnus <symbol>` FIRST to get a decision board; `zest pith …`
 > to locate/extract/edit; `zest pith verify …` to prove any claim before citing it
-> (exit 1 = you're wrong); `zest rind why <service>` for runtime state. Always invoke
+> (exit 1 = you're wrong); `zest rind why <service>` for runtime state; `zest peel
+> suspects <sym>` the moment something "used to work". Always invoke
 > via `zest <tool>`, never the bare tool name. Same question → one tool → act.**

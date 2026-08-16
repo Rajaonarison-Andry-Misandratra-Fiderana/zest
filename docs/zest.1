@@ -1,6 +1,6 @@
 .TH ZEST 1 "2026" "zest 0.1" "User Commands"
 .SH NAME
-zest \- deterministic code substrate for AI agents (magnus \(bu pith \(bu rind)
+zest \- deterministic code substrate for AI agents (magnus \(bu pith \(bu rind \(bu peel)
 .SH SYNOPSIS
 .B zest
 .I symbol
@@ -38,6 +38,16 @@ TypeScript/TSX, PHP. Commands:
 .TP
 .B rind why \fIservice\fR
 Runtime state (systemd / /proc) as one deterministic line: up/dead + why.
+.TP
+.B peel \fIcmd symbol\fR
+Regression finder: WHEN it broke and WHICH commit did it, reading git at the symbol
+level. Commands:
+.BR suspects " (rank recent commits, no test run), "
+.BR when " (commits that changed the symbol's own lines), "
+.BR blame " (who owns those lines today), "
+.BR regress " (driverless bisect: finds its own known-good commit, always restores"
+the tree, prints the culprit's hunks inside the symbol). Requires a git work tree;
+refuses to bisect a dirty tree (exit 2).
 .SH META COMMANDS
 .TP
 .B zest guide
@@ -59,6 +69,7 @@ Show this manual page.
 3. prove        zest pith verify \&...      exit 1 = REFUTED = you are wrong
 4. edit         zest pith apply \&...        AST\-located, auto\-rollback on a failing check
 5. runtime      zest rind why <service>  fix the process first if it is dead
+6. since when   zest peel suspects <sym>  "it used to work" is a git question
 .fi
 .SH EXIT STATUS
 .TP
@@ -76,6 +87,8 @@ zest ws_collapse
 zest pith brief resize
 zest pith verify calls parse emit
 zest rind why lemond
+zest peel suspects clip_popup_open
+zest peel regress --test './run-tests' --symbol clip_popup_open
 zest install
 .fi
 .SH SEE ALSO

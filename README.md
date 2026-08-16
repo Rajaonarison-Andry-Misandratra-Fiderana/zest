@@ -35,12 +35,13 @@ files. That has three problems:
 
 zest fixes all three: **one command → one exact answer → an exit code you can trust.**
 
-## The three tools
+## The four tools
 
 | Tool | What it does | Think of it as |
 |---|---|---|
 | **pith** | Finds, extracts, and *proves* facts about code (definitions, callers, mutations, dead code, and more) | the workhorse |
 | **rind** | Tells you if a service is up or down, and why, in one line | the runtime probe |
+| **peel** | Says *when* it broke and *which commit* did it — git read at the symbol level, plus a driverless bisect | the regression finder |
 | **magnus** | Bundles everything into one "decision board" for a symbol + tells the AI what to do next | the boss |
 
 Everything runs through one command:
@@ -49,6 +50,7 @@ Everything runs through one command:
 zest <symbol>            # first look at anything — one decision board
 zest pith <cmd> …        # find · extract · prove · edit
 zest rind why <service>  # is it running?
+zest peel suspects <sym> # it used to work — which commit broke it?
 zest guide               # the full cheat-sheet, built into the binary
 ```
 
@@ -158,7 +160,7 @@ git clone https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest && cd 
 ./install.sh
 ```
 
-This builds everything and installs `zest` (plus `pith`, `rind`, `magnus`) into
+This builds everything and installs `zest` (plus `pith`, `rind`, `magnus`, `peel`) into
 `~/.local/bin`, along with a `man zest` page and shell completions (bash / zsh / fish).
 Install elsewhere with `PREFIX=/usr/local ./install.sh`. No database, no daemon, no config.
 
@@ -170,7 +172,8 @@ zest build_graph    # try it on any symbol
 
 > **Windows:** no native support yet — use **WSL** (`./install.sh` just works there), or
 > build manually with `cargo build --release --workspace` and copy the `.exe`s onto your
-> PATH. Note `rind`'s service probe is Linux-only.
+> PATH. Note `rind`'s service probe is Linux-only, and `peel` needs the repo to be a
+> git work tree (it degrades to "not a git work tree", exit 2, anywhere else).
 
 ## Force your AI to use it
 
@@ -198,7 +201,8 @@ Prefer to paste it yourself? The core rule:
 > **zest is the code substrate. For any structural question, use `zest` before
 > grep/find/read. `zest <symbol>` first for a decision board; `zest pith …` to
 > locate/extract/edit; `zest pith verify …` to prove a claim before citing it
-> (exit 1 = you're wrong); `zest rind why <service>` for runtime state. Same question →
+> (exit 1 = you're wrong); `zest rind why <service>` for runtime state; `zest peel
+> suspects <sym>` when something used to work. Same question →
 > one tool → act.**
 
 Exit codes are the whole point — trust them everywhere:

@@ -43,6 +43,9 @@ choice. Same question → one zest call → act.
 - **Edit safely:** `zest pith apply <sym> --body-file F --check "<build/test>"` — AST byte
   range (no line drift), auto-rollback if the check fails. Never leave a broken file.
 - **Runtime, not code:** `zest rind why <service>` — 1-line verdict before editing blind.
+- **"It used to work":** `zest peel suspects <sym>` ranks the commits that could have
+  broken it (seconds, no build); `zest peel regress --test '<cmd>' --symbol <sym>`
+  proves it by bisecting on its own and prints the culprit's hunks.
 - **Full cheat-sheet:** `zest guide`.
 
 grep/find are a fallback for literal-text search only. For anything about how the code
@@ -56,7 +59,7 @@ const MARK_START: &str = "<!-- zest:start -->";
 const MARK_END: &str = "<!-- zest:end -->";
 fn pointer_block() -> String {
     format!(
-        "{}\n## 🔴 Code navigation — zest is MANDATORY in this repo\nThis project ships [zest.md](zest.md). **Before any grep/find/Read on a structural code question, use `zest`** — it is the required first tool, not an option. Reaching for grep/find/Read first on a structural question is a defect here.\n- First look at any symbol → `zest <symbol>` (one-call board: sig, callers, callees, blast radius, tested?, wiring).\n- Locate / extract → `zest pith show|callers|callees|members|impact <sym>`.\n- **Never cite an unproven fact** → `zest pith verify exists|calls|writes …` (exit 1 = you are wrong).\n- Trust exit codes: 0 found · 1 not-found/refuted/dead · 2 usage.\n\ngrep/find are a fallback for literal-text search only. Full loop in [zest.md](zest.md).\n{}",
+        "{}\n## 🔴 Code navigation — zest is MANDATORY in this repo\nThis project ships [zest.md](zest.md). **Before any grep/find/Read on a structural code question, use `zest`** — it is the required first tool, not an option. Reaching for grep/find/Read first on a structural question is a defect here.\n- First look at any symbol → `zest <symbol>` (one-call board: sig, callers, callees, blast radius, tested?, wiring).\n- Locate / extract → `zest pith show|callers|callees|members|impact <sym>`.\n- **Never cite an unproven fact** → `zest pith verify exists|calls|writes …` (exit 1 = you are wrong).\n- Trust exit codes: 0 found · 1 not-found/refuted/dead · 2 usage.\n- Regression (\"it used to work\") → `zest peel suspects <sym>`, then `zest peel regress --test '<cmd>'`.\n\ngrep/find are a fallback for literal-text search only. Full loop in [zest.md](zest.md).\n{}",
         MARK_START, MARK_END
     )
 }
@@ -222,7 +225,7 @@ const BASH: &str = r#"# zest bash completion.  Source this file, or: eval "$(zes
 _zest() {
     local cur prev
     cur="${COMP_WORDS[COMP_CWORD]}"
-    local tools="magnus pith rind guide install completions man --help --version"
+    local tools="magnus pith rind peel guide install completions man --help --version"
     local pith_cmds="brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply history cochange dead reachable"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$tools" -- "$cur") )
@@ -231,6 +234,7 @@ _zest() {
     case "${COMP_WORDS[1]}" in
         pith) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "$pith_cmds" -- "$cur") ) ;;
         rind) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "why" -- "$cur") ) ;;
+        peel) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "suspects when blame regress" -- "$cur") ) ;;
         completions) COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ) ;;
     esac
 }
@@ -241,7 +245,7 @@ const ZSH: &str = r#"#compdef zest
 # zest zsh completion.  Put in a dir on $fpath as _zest, or: eval "$(zest completions zsh)"
 _zest() {
     local -a tools pith_cmds
-    tools=(magnus pith rind guide install completions man)
+    tools=(magnus pith rind peel guide install completions man)
     pith_cmds=(brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply history cochange dead reachable)
     if (( CURRENT == 2 )); then
         _describe -t tools 'zest tool or symbol' tools
@@ -250,6 +254,7 @@ _zest() {
     case $words[2] in
         pith) (( CURRENT == 3 )) && _describe -t pith 'pith command' pith_cmds ;;
         rind) (( CURRENT == 3 )) && compadd why ;;
+        peel) (( CURRENT == 3 )) && compadd suspects when blame regress ;;
         completions) compadd bash zsh fish ;;
     esac
 }
@@ -259,8 +264,9 @@ _zest "$@"
 const FISH: &str = r#"# zest fish completion.  Save as ~/.config/fish/completions/zest.fish, or:
 #   zest completions fish | source
 complete -c zest -f
-complete -c zest -n '__fish_use_subcommand' -a 'magnus pith rind guide install completions man' -d 'zest tool'
+complete -c zest -n '__fish_use_subcommand' -a 'magnus pith rind peel guide install completions man' -d 'zest tool'
 complete -c zest -n '__fish_seen_subcommand_from pith' -a 'brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply history cochange dead reachable' -d 'pith command'
 complete -c zest -n '__fish_seen_subcommand_from rind' -a 'why' -d 'runtime state'
+complete -c zest -n '__fish_seen_subcommand_from peel' -a 'suspects when blame regress' -d 'regression finder'
 complete -c zest -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish' -d 'shell'
 "#;

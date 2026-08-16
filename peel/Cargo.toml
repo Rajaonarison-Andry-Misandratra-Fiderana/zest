@@ -1,0 +1,14 @@
+[package]
+name = "peel"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest"
+description = "Regression finder for agents: which commit introduced this bug, and when — git history read at the symbol level, plus a driverless bisect."
+
+[[bin]]
+name = "peel"
+path = "src/main.rs"
+
+[dependencies]
+pith = { path = "../pith" }

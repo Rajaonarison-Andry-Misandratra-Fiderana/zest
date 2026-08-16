@@ -1,4 +1,4 @@
-//! zest — one command over the three agent tools.
+//! zest — one command over the four agent tools.
 //!
 //! `zest <tool> [args…]` dispatches in-process to `magnus`, `pith`, or `rind`, so a
 //! single binary on PATH covers the whole loop:
@@ -6,21 +6,22 @@
 //!     zest magnus <symbol>     ← FIRST LOOK: decision board (pith + rind)
 //!     zest pith <cmd> …        locate · extract · prove · edit
 //!     zest rind why <service>  runtime state in one line
+//!     zest peel suspects <sym> WHEN it broke + which commit did it
 //!
 //! Everything after the tool name is forwarded verbatim to that tool's own CLI, so
 //! `zest pith brief foo --json` behaves exactly like the standalone `pith brief foo
-//! --json`. All three tools are linked in as libraries, so there is one binary and no
+//! --json`. All four tools are linked in as libraries, so there is one binary and no
 //! subprocess hop between them.
 //!
 //! First-word ergonomics: if the first argument isn't a known tool (`magnus`/`pith`/
-//! `rind`/`guide`), it's taken as a symbol and routed to magnus — so `zest ws_collapse`
+//! `rind`/`peel`/`guide`), it's taken as a symbol and routed to magnus — so `zest ws_collapse`
 //! is the FIRST LOOK, the shortest possible thing to type.
 
 mod meta;
 
 use std::process::exit;
 
-const HELP: &str = r#"zest — one command over the three agent tools (magnus · pith · rind)
+const HELP: &str = r#"zest — one command over the four agent tools (magnus · pith · rind · peel)
 
 USAGE
     zest <tool> [args…]
@@ -35,6 +36,8 @@ TOOLS
                               brief · writes · calls · callers · dispatch · show ·
                               path · impact · verify · apply · history · grep · …
     rind   why <service>      runtime state (systemd / /proc) in one deterministic line
+    peel   <cmd> <symbol>     WHEN did it break — regression finder over git, read at
+                              the symbol level: when · blame · suspects · regress
     guide                     print the copy-paste agent brief (how to drive zest)
     install                   drop zest.md into this project + wire it into CLAUDE.md /
                               AGENTS.md, so any agent here uses zest first
@@ -50,6 +53,8 @@ EXAMPLES
     zest pith brief resize
     zest pith verify calls a b
     zest rind why lemond
+    zest peel suspects clip_popup_open     ← who probably broke it (no test run)
+    zest peel regress --test './run-tests' --symbol clip_popup_open
     zest install              ← teach this project's agents to use zest
 "#;
 
@@ -78,6 +83,7 @@ fn main() {
         "magnus" => magnus::cli::run(rest),
         "pith" => pith::cli::run(rest),
         "rind" => rind::cli::run(rest),
+        "peel" => peel::cli::run(rest),
         "install" => meta::install(),
         "completions" | "completion" => meta::completions(rest.first().map(|s| s.as_str())),
         "man" => meta::man(),
