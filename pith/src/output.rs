@@ -142,7 +142,7 @@ fn print_context(w: &mut impl Write, h: &Hit, ctx: usize) {
 }
 
 /// Minimal JSON string escaper (enough for paths + source lines).
-fn jstr(s: &str) -> String {
+pub fn jstr(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     o.push('"');
     for c in s.chars() {

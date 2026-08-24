@@ -7,7 +7,7 @@
 //! (`prepare`), and every worker thread reuses a parser per language (thread-local).
 //! `grep` skips parsing entirely.
 
-use crate::lang::Lang;
+use crate::lang::{self, Lang};
 use crate::model::{Hit, Kind, Opts};
 use rayon::prelude::*;
 use std::cell::RefCell;
@@ -317,6 +317,90 @@ fn defs(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, h
     });
 }
 
+/// The FULL doc block attached to `node`: every CONSECUTIVE comment sibling directly
+/// above it, in source order, with the comment leaders stripped and the line structure
+/// preserved. Attributes between the doc and the item (`#[derive(…)]`, a decorator) are
+/// stepped over.
+///
+/// This is what `emit_sig` flattens into the one-line `Hit.extra`, and what a doc
+/// consumer wants whole: a Rust `///` block is N separate `line_comment` siblings, so
+/// reading only the nearest one loses the entire description.
+pub fn doc_block(node: Node, src: &[u8]) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = node;
+    while let Some(prev) = cur.prev_sibling() {
+        if lang::is_attr_kind(prev.kind()) {
+            cur = prev;
+            continue;
+        }
+        if !lang::is_comment_kind(prev.kind()) {
+            break;
+        }
+        // Adjacent only: a blank line ends the block, so an unrelated comment further up
+        // is never absorbed into this symbol's doc.
+        if cur.start_position().row.saturating_sub(prev.end_position().row) > 1 {
+            break;
+        }
+        parts.push(text(prev, src).trim_end().to_string());
+        cur = prev;
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    parts.reverse();
+    let cleaned = strip_doc_leaders(&parts.join("\n"));
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+/// Strip comment syntax from a raw doc block: `///` `//!` `//` `/**` `/*!` `/*` `*/` and
+/// the leading `*` of a boxed block. Blank lines inside are kept (they are paragraph
+/// breaks); leading/trailing blank lines are dropped.
+fn strip_doc_leaders(raw: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let mut l = line.trim();
+        for open in ["/**", "/*!", "/*"] {
+            if let Some(r) = l.strip_prefix(open) {
+                l = r.trim_start();
+                break;
+            }
+        }
+        if let Some(r) = l.strip_suffix("*/") {
+            l = r.trim_end();
+        }
+        for lead in ["///", "//!", "//"] {
+            if let Some(r) = l.strip_prefix(lead) {
+                l = r;
+                break;
+            }
+        }
+        // Boxed-block continuation: `* text`. A bare `*` is an empty line, and `**bold**`
+        // must survive, so only a `*` followed by space (or nothing) is a leader.
+        if l.trim_start() == "*" {
+            l = "";
+        } else if let Some(r) = l.trim_start().strip_prefix("* ") {
+            l = r;
+        }
+        // Exactly ONE space after the leader — the conventional separator. Dropping only
+        // one keeps relative indentation, so an indented code block inside a doc survives.
+        if let Some(r) = l.strip_prefix(' ') {
+            l = r;
+        }
+        out.push(l.trim_end().to_string());
+    }
+    while out.first().map(|l| l.is_empty()).unwrap_or(false) {
+        out.remove(0);
+    }
+    while out.last().map(|l| l.is_empty()).unwrap_or(false) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
 fn emit_sig(path: &str, node: Node, src: &[u8], rank: u8, hits: &mut Vec<Hit>) {
     let start = node.start_byte();
     let end = node
@@ -329,13 +413,12 @@ fn emit_sig(path: &str, node: Node, src: &[u8], rank: u8, hits: &mut Vec<Hit>) {
         sig_txt.truncate(240);
         sig_txt.push('…');
     }
-    let mut doc = None;
-    if let Some(prev) = node.prev_sibling() {
-        if prev.kind() == "comment" && node.start_position().row.saturating_sub(prev.end_position().row) <= 1 {
-            let c = text(prev, src).trim().replace('\n', " ");
-            doc = Some(if c.len() > 200 { format!("{}…", &c[..200]) } else { c });
-        }
-    }
+    // One-line flattened form for the hit contract (`pith sig`, `brief`, magnus). The
+    // full multi-line block is available separately via `doc_block`.
+    let doc = doc_block(node, src).map(|d| {
+        let c = d.replace('\n', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        if c.len() > 200 { format!("{}…", &c[..200]) } else { c }
+    });
     let sp = node.start_position();
     hits.push(Hit {
         path: path.into(),
@@ -638,6 +721,166 @@ pub fn locate_symbol(files: &[(String, String, Lang)], name: &str) -> Vec<DefLoc
     // Real definitions before prototypes; then by site for a deterministic order.
     out.sort_by(|a, b| a.is_proto.cmp(&b.is_proto).then_with(|| a.path.cmp(&b.path)).then_with(|| a.start_line.cmp(&b.start_line)));
     out
+}
+
+/// A symbol's documentation-relevant facts, gathered in one parse: where it is, its
+/// full signature, its WHOLE doc block (not the flattened one-liner `Hit.extra` carries)
+/// and its parameter names.
+///
+/// This is what a doc consumer needs and what `sig` deliberately withholds: `sig` is
+/// budget-shaped for an agent scanning many hits, this is depth-shaped for one symbol.
+pub struct SymbolDoc {
+    pub path: String,
+    pub line: usize,
+    pub sig: String,
+    pub doc: Option<String>,
+    pub params: Vec<String>,
+    pub is_proto: bool,
+}
+
+/// Every definition site of `name` with its full doc block and parameter list.
+/// Real definitions first, prototypes after (same order as `locate_symbol`), so the
+/// caller can just take the first. Empty = no such definition.
+pub fn symbol_doc(files: &[(String, String, Lang)], name: &str) -> Vec<SymbolDoc> {
+    let mut defs_qs: HashMap<Lang, Query> = HashMap::new();
+    for &lang in &Lang::ALL {
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.defs_q()) {
+            defs_qs.insert(lang, q);
+        }
+    }
+    let leaf = leaf_token(name);
+    let mut out: Vec<SymbolDoc> = files
+        .par_iter()
+        .flat_map_iter(|(label, src, lang)| {
+            let mut local: Vec<SymbolDoc> = Vec::new();
+            if !leaf.is_empty() && !src.contains(leaf) {
+                return local.into_iter();
+            }
+            let bytes = src.as_bytes();
+            let dq = match defs_qs.get(lang) {
+                Some(q) => q,
+                None => return local.into_iter(),
+            };
+            let tree = match parse_with(*lang, src) {
+                Some(t) => t,
+                None => return local.into_iter(),
+            };
+            run_q(dq, tree.root_node(), bytes, |m, query| {
+                let decl = match cap(m, query, "decl") {
+                    Some(n) => n,
+                    None => return,
+                };
+                if base_ident(decl, bytes, *lang).map(|(_, s)| s).as_deref() != Some(name) {
+                    return;
+                }
+                let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
+                let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+                let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
+                local.push(SymbolDoc {
+                    path: label.clone(),
+                    line: outer.start_position().row + 1,
+                    sig: signature_of(outer, bytes),
+                    doc: doc_block(outer, bytes),
+                    params: params_of(outer, bytes, *lang),
+                    is_proto,
+                });
+            });
+            local.into_iter()
+        })
+        .collect();
+    out.sort_by(|a, b| a.is_proto.cmp(&b.is_proto).then_with(|| a.path.cmp(&b.path)).then_with(|| a.line.cmp(&b.line)));
+    out
+}
+
+/// Parameter NAMES of a definition node, in declaration order. Each parameter is
+/// resolved through `base_ident`, so a C declarator (`int *buf[]`) yields `buf` and a
+/// Rust pattern (`mut n: usize`) yields `n`. Empty for a symbol that takes none — or
+/// that isn't a function at all (a struct, a const).
+fn params_of(node: Node, src: &[u8], lang: Lang) -> Vec<String> {
+    // C/C++ hang the parameter list off the declarator, not the definition node.
+    let plist = node
+        .child_by_field_name("parameters")
+        .or_else(|| {
+            node.child_by_field_name("declarator")
+                .and_then(|d| d.child_by_field_name("parameters"))
+        })
+        .or_else(|| find_child_kind(node, &["parameter_list", "parameters", "formal_parameters"]));
+    let plist = match plist {
+        Some(p) => p,
+        None => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    let mut c = plist.walk();
+    for child in plist.named_children(&mut c) {
+        // The declaring half of the parameter, by grammar: Rust/TS `pattern`, C/C++
+        // `declarator`, PHP `name`. Resolving the FIELD first matters — a plain
+        // descendant scan would return the TYPE of `MyStruct *p` instead of `p`.
+        let target = child
+            .child_by_field_name("pattern")
+            .or_else(|| child.child_by_field_name("declarator"))
+            .or_else(|| child.child_by_field_name("name"))
+            .unwrap_or(child);
+        let name = base_ident(target, src, lang)
+            .map(|(_, n)| n)
+            .or_else(|| first_ident(target, src));
+        // `...`, and anything else that declares no name, yields nothing.
+        if let Some(n) = name {
+            if !n.is_empty() && n != "self" && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+/// First value-position identifier at or under `n`, in source order. Type identifiers
+/// are excluded on purpose: this runs on the declaring half of a parameter, where a
+/// `type_identifier` would be a leftover of the type, never the parameter's name.
+fn first_ident(n: Node, src: &[u8]) -> Option<String> {
+    if matches!(n.kind(), "identifier" | "name" | "field_identifier" | "property_identifier" | "shorthand_property_identifier") {
+        return Some(text(n, src).to_string());
+    }
+    let mut c = n.walk();
+    for child in n.named_children(&mut c) {
+        if let Some(found) = first_ident(child, src) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// First descendant (depth ≤ 2) whose kind is one of `kinds` — the fallback for grammars
+/// that don't expose the parameter list under a named field.
+fn find_child_kind<'a>(node: Node<'a>, kinds: &[&str]) -> Option<Node<'a>> {
+    let mut c = node.walk();
+    for child in node.named_children(&mut c) {
+        if kinds.contains(&child.kind()) {
+            return Some(child);
+        }
+        let mut c2 = child.walk();
+        for g in child.named_children(&mut c2) {
+            if kinds.contains(&g.kind()) {
+                return Some(g);
+            }
+        }
+    }
+    None
+}
+
+/// The declaration text of `node` with its body cut off — the same slice `emit_sig`
+/// shows, whitespace-collapsed but NOT truncated (a doc consumer wants the whole
+/// signature, including a long generic bound).
+fn signature_of(node: Node, src: &[u8]) -> String {
+    let start = node.start_byte();
+    let end = node
+        .child_by_field_name("body")
+        .map(|b| b.start_byte())
+        .unwrap_or_else(|| node.end_byte());
+    std::str::from_utf8(&src[start..end.max(start)])
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// One symbol found by `find_symbols` — name, its kind (fn/field/macro/enum/…), site.
@@ -1159,6 +1402,61 @@ impl Graph {
             None => Vec::new(),
         };
         v.sort();
+        v
+    }
+
+    // ── repo-level accessors (the graph as a whole, not one symbol) ─────────
+    //
+    // The per-symbol verbs above answer "what about X". These expose the same graph
+    // in aggregate, so a caller outside this crate can rank and group it without
+    // re-parsing. All are pure reads and all return deterministic (sorted) order.
+
+    /// Every DEFINED entry point, sorted: `main`, anything used as a value (callback),
+    /// the exported surface, and tests. The same set the private `roots` seeds
+    /// reachability from, narrowed to symbols this project actually defines.
+    pub fn entry_points(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self
+            .defs
+            .keys()
+            .map(|k| k.as_str())
+            .filter(|k| self.is_root(k))
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The public API surface: definitions an explicit-visibility language marks
+    /// exported (`pub fn`, `export …`). Empty for C/C++/PHP — see `exported`'s note.
+    pub fn exported_names(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self.exported.iter().map(|s| s.as_str()).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Is this definition a test function (or defined in a test file)?
+    pub fn is_test(&self, name: &str) -> bool {
+        self.tests.contains(name)
+    }
+
+    /// Is this definition referenced as a VALUE somewhere (callback / fn-pointer)?
+    pub fn is_value_referenced(&self, name: &str) -> bool {
+        self.value_referenced.contains(name)
+    }
+
+    /// How many distinct functions call `name` directly.
+    pub fn caller_count(&self, name: &str) -> usize {
+        self.redges.get(name).map(|s| s.len()).unwrap_or(0)
+    }
+
+    /// Every direct call edge in the project as (caller, callee, path, line), sorted.
+    /// The raw material for aggregating the graph by module/directory.
+    pub fn edges_all(&self) -> Vec<(&str, &str, &str, usize)> {
+        let mut v: Vec<(&str, &str, &str, usize)> = self
+            .edges
+            .iter()
+            .flat_map(|(from, m)| m.iter().map(move |(to, (p, l))| (from.as_str(), to.as_str(), p.as_str(), *l)))
+            .collect();
+        v.sort_unstable();
         v
     }
 }

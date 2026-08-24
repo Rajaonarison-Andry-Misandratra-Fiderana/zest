@@ -290,3 +290,82 @@ fn refs_no_substring_false_positive() {
     // 4 occurrences: proto, def, def-recursion? none — proto(3), def(6), call(20) = 3
     assert!(hits.len() >= 3, "expected foo refs, got {}", hits.len());
 }
+
+// ── doc blocks (multi-line, leader-stripped) ────────────────────────────────
+
+/// The whole point of `symbol_doc` over `sig`: a Rust `///` block is N separate
+/// `line_comment` siblings, so reading only the nearest one loses the description.
+#[test]
+fn doc_block_collects_a_whole_rust_line_comment_run() {
+    use pith::query::symbol_doc;
+    let rs = r#"
+/// First line.
+/// Second line.
+///
+/// After a blank line.
+#[inline]
+pub fn documented(alpha: usize, mut beta: &str) -> usize { alpha }
+
+pub fn undocumented(x: i32) -> i32 { x }
+"#;
+    let files = vec![("m.rs".to_string(), rs.to_string(), Lang::Rust)];
+
+    let d = symbol_doc(&files, "documented");
+    let d = d.first().expect("documented is found");
+    let doc = d.doc.as_deref().expect("documented carries a doc block");
+    assert!(doc.starts_with("First line."), "doc: {:?}", doc);
+    assert!(doc.contains("Second line."), "second /// line lost: {:?}", doc);
+    // The blank `///` line survives as a paragraph break, and the attribute between the
+    // doc and the item does not hide it.
+    assert!(doc.contains("After a blank line."), "attribute broke the walk: {:?}", doc);
+    assert!(!doc.contains("///"), "leaders not stripped: {:?}", doc);
+    assert_eq!(d.params, vec!["alpha", "beta"], "params: {:?}", d.params);
+
+    let u = symbol_doc(&files, "undocumented");
+    assert!(u.first().expect("found").doc.is_none(), "invented a doc block");
+}
+
+#[test]
+fn doc_block_strips_boxed_and_c_leaders() {
+    use pith::query::symbol_doc;
+    // JS `/** */` — one comment node, `*` continuation leaders.
+    let js = "/**\n * Does the thing.\n * @param n how many\n */\nfunction jsfn(n) { return n; }\n";
+    let d = symbol_doc(&[("m.js".to_string(), js.to_string(), Lang::Js)], "jsfn");
+    let doc = d.first().expect("jsfn found").doc.clone().expect("jsfn documented");
+    assert!(doc.starts_with("Does the thing."), "doc: {:?}", doc);
+    assert!(doc.contains("@param n how many"), "doc: {:?}", doc);
+    assert!(!doc.contains('*'), "boxed leaders not stripped: {:?}", doc);
+
+    // C `//` run — consecutive siblings, same as Rust.
+    let c = "// Line one.\n// Line two.\nstatic int cfn(int a, char *b) { return a; }\n";
+    let d = symbol_doc(&[("m.c".to_string(), c.to_string(), Lang::C)], "cfn");
+    let d = d.first().expect("cfn found");
+    let doc = d.doc.clone().expect("cfn documented");
+    assert_eq!(doc, "Line one.\nLine two.", "doc: {:?}", doc);
+    assert_eq!(d.params, vec!["a", "b"], "C declarator params: {:?}", d.params);
+}
+
+#[test]
+fn doc_block_stops_at_a_blank_line() {
+    use pith::query::symbol_doc;
+    // An unrelated comment two lines up must NOT be absorbed as this symbol's doc.
+    let c = "// unrelated banner\n\n// the real doc\nstatic int f(void) { return 0; }\n";
+    let d = symbol_doc(&[("m.c".to_string(), c.to_string(), Lang::C)], "f");
+    let doc = d.first().expect("f found").doc.clone().expect("f documented");
+    assert_eq!(doc, "the real doc", "absorbed across the blank line: {:?}", doc);
+}
+
+#[test]
+fn graph_exposes_the_repo_level_view() {
+    use pith::query::build_graph;
+    let g = build_graph(&[("t.c".to_string(), SRC.to_string(), Lang::C)]);
+    // caller_fn is wired as a callback value (OPS.run), so it is an entry point.
+    assert!(g.entry_points().contains(&"caller_fn"), "entries: {:?}", g.entry_points());
+    assert!(g.is_value_referenced("caller_fn"));
+    assert_eq!(g.caller_count("foo"), 1, "foo is called by caller_fn only");
+    let edges = g.edges_all();
+    assert!(edges.iter().any(|(f, t, _, _)| *f == "caller_fn" && *t == "foo"), "edges: {:?}", edges);
+    let mut sorted = edges.clone();
+    sorted.sort_unstable();
+    assert_eq!(edges, sorted, "edges_all must be deterministic");
+}

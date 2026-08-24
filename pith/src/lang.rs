@@ -274,6 +274,22 @@ impl Lang {
     }
 }
 
+// ── comment / attribute node kinds (grammar-independent) ────────────────────
+
+/// Is `kind` a comment node? Grammars disagree on the name: C/C++/JS/TS/PHP emit
+/// `comment`, tree-sitter-rust splits it into `line_comment` / `block_comment`. Without
+/// the Rust names, every `///` doc block in a Rust file is invisible.
+pub fn is_comment_kind(kind: &str) -> bool {
+    matches!(kind, "comment" | "line_comment" | "block_comment")
+}
+
+/// Is `kind` an annotation that sits BETWEEN a doc block and the item it documents
+/// (`#[derive(…)]`, `@Override`, a TS decorator)? Stepped over when walking up to the
+/// doc, otherwise an attributed item reads as undocumented.
+pub fn is_attr_kind(kind: &str) -> bool {
+    matches!(kind, "attribute_item" | "inner_attribute_item" | "attribute" | "decorator" | "attribute_list")
+}
+
 // ── C ────────────────────────────────────────────────────────────────────────
 
 const DEFS_C: &str = r#"
