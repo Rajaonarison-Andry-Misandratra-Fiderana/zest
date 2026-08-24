@@ -52,6 +52,9 @@ The entry point is `hot_pathh` and it uses `no_such_helper`.
 
 Prose must survive untouched: `grep`, `make`, `JavaScript`, `GitHub`.
 
+Receiver-qualified names belong to a type we cannot see: `listener->notify()`,
+`Vec::new()`, `cfg.max_size`. A module path does resolve here: `core::hot_path`.
+
 A real location: `core/engine.c:3`. A dead one: `core/engine.c:9999`.
 
 ```
@@ -174,7 +177,12 @@ fn check_refutes_missing_symbols_and_dead_locations() {
     assert!(s.contains("core/engine.c:9999"), "out-of-range citation not caught:\n{}", s);
 
     // Precision: prose and fenced code must never be reported.
-    for quiet in ["grep", "make", "JavaScript", "GitHub", "invented_symbol_in_fence"] {
+    for quiet in [
+        "grep", "make", "JavaScript", "GitHub", "invented_symbol_in_fence",
+        // Receiver-qualified: the receiver's type is unknown, so the name may live
+        // outside this tree. Reporting it was a false REFUTED.
+        "notify", "max_size",
+    ] {
         assert!(!s.contains(quiet), "false positive on {}:\n{}", quiet, s);
     }
     // A location that does resolve must not be reported either.

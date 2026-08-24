@@ -260,10 +260,25 @@ impl SymbolIndex {
         let had_parens = t.ends_with("()");
         let t = t.strip_suffix("()").unwrap_or(t);
         let t = t.trim_start_matches(['&', '*', '#', '$', '@']);
-        // Namespaced (`Graph::impact`, `obj->field`): take the trailing name, which is
-        // the one a definition query can answer for.
-        let t = t.rsplit("::").next().unwrap_or(t);
-        let t = t.rsplit("->").next().unwrap_or(t);
+        // Receiver-qualified (`listener->notify()`, `obj.field`): the receiver's type is
+        // unknown, so the name may legitimately belong to something outside this tree.
+        // Checking the tail alone turned illustrative snippets into false REFUTEDs.
+        if t.contains("->") || t.contains('.') {
+            return None;
+        }
+        // A module path (`query::build_graph`) does name a symbol here; a type path
+        // (`Vec::new`) names somebody else's. Case tells them apart, same rule the module
+        // graph uses.
+        let t = match t.rsplit_once("::") {
+            Some((head, tail)) => {
+                let seg = head.rsplit("::").next().unwrap_or(head);
+                if seg.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(true) {
+                    return None;
+                }
+                tail
+            }
+            None => t,
+        };
         if t.len() < 3 || !is_bare_identifier(t) {
             return None;
         }

@@ -209,7 +209,7 @@ pub fn hunks_in_range(sha: &str, file: &str, start: usize, end: usize) -> Vec<St
                 let mut it = span.split(',');
                 let at: usize = it.next().unwrap_or("0").parse().unwrap_or(0);
                 let n: usize = it.next().unwrap_or("1").parse().unwrap_or(1);
-                hit = at <= end && at + n.max(1) - 1 >= start;
+                hit = at <= end && at + n.max(1) > start;
             }
             cur = Some((hit, format!("{}\n", line)));
         } else if let Some((_, body)) = cur.as_mut() {

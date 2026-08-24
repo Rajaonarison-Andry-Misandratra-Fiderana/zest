@@ -710,7 +710,7 @@ pub fn run_trace(pairs: &Files, needle: &str, opts: &Opts) -> i32 {
             // an access — skip it so it doesn't pollute the reader/writer split. An inline
             // `fopen("…path…", …)` has no `= "…"`, so it is (correctly) kept.
             let is_decl = def_re.is_match(raw)
-                || asn_re.captures(raw).map_or(false, |c| c[2].contains(needle));
+                || asn_re.captures(raw).is_some_and(|c| c[2].contains(needle));
             if is_decl {
                 continue;
             }
@@ -961,7 +961,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
 
 /// Parse a C integer literal (any base, with an optional `u`/`l` suffix).
 fn parse_int(lit: &str) -> Result<i64, String> {
-    let t = lit.trim_end_matches(|c: char| matches!(c, 'u' | 'U' | 'l' | 'L'));
+    let t = lit.trim_end_matches(['u', 'U', 'l', 'L']);
     let r = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
         i64::from_str_radix(h, 16)
     } else if let Some(bin) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {

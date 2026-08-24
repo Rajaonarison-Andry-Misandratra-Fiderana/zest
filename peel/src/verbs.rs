@@ -335,23 +335,32 @@ pub fn regress(o: &Opts) -> i32 {
     let good = match o.good.clone() {
         Some(g) => g,
         None => {
+            // Every probe is resolved against the ORIGINAL head, and to a concrete sha
+            // BEFORE the checkout. Both matter: once a probe is checked out, HEAD is
+            // detached at it, so a later `HEAD~n` — or a re-resolution of the same
+            // `HEAD~n` — counts back from the probe instead of from where the run
+            // started. That silently recorded a known-good commit twice as far back as
+            // the one actually tested, and bisected the wrong range.
+            let base = git::head();
             let mut found = None;
             let mut step = 1usize;
+            let mut deepest = 0usize;
             for _ in 0..o.max_steps {
-                let rev = format!("HEAD~{}", step);
-                if git::run(&["rev-parse", "--verify", &rev]).is_none() {
+                let rev = format!("{}~{}", base, step);
+                let Some(sha) = git::run(&["rev-parse", "--verify", &rev]).map(|s| s.trim().to_string()) else {
                     break; // walked past the root commit
-                }
-                let (ok, _) = git::run_status(&["checkout", "--quiet", &rev]);
+                };
+                let (ok, _) = git::run_status(&["checkout", "--quiet", &sha]);
                 if !ok {
                     break;
                 }
+                deepest = step;
                 let passes = run_test(&test);
                 if !o.json {
-                    println!("  probe {:<10} {}", rev, if passes { "GOOD" } else { "bad" });
+                    println!("  probe HEAD~{:<6} {}", step, if passes { "GOOD" } else { "bad" });
                 }
                 if passes {
-                    found = git::run(&["rev-parse", &rev]).map(|s| s.trim().to_string());
+                    found = Some(sha);
                     break;
                 }
                 step *= 2;
@@ -361,9 +370,12 @@ pub fn regress(o: &Opts) -> i32 {
                 Some(g) => g,
                 None => {
                     if o.json {
-                        println!(r#"{{"verdict":"no-good-commit","probed":{}}}"#, o.max_steps);
+                        println!(r#"{{"verdict":"no-good-commit","probed":{}}}"#, deepest);
                     } else {
-                        println!("no good commit within HEAD~{} — the test never passed going back; widen with --max-steps or pass --good <rev>", 1 << o.max_steps.min(20));
+                        // Report how far it actually got, not how far it was allowed to:
+                        // the walk stops early at the root commit, and claiming a depth
+                        // that was never probed sends the caller after a wrong --good.
+                        println!("no good commit as far back as HEAD~{} — the test never passed going back; widen with --max-steps or pass --good <rev>", deepest);
                     }
                     return 1;
                 }
@@ -375,10 +387,15 @@ pub fn regress(o: &Opts) -> i32 {
     //    verdict and always resets, including on a failed run.
     let _ = git::run_status(&["bisect", "start", &bad, &good]);
     let (_, out) = git::run_status(&["bisect", "run", "sh", "-c", &test]);
+    // git quotes the term in newer versions ("is the first 'bad' commit") and did not in
+    // older ones. Matching the sentence literally meant the culprit line was never
+    // recognised on a modern git and every run reported "inconclusive" — so match the
+    // parts, not the punctuation.
     let culprit = out
         .lines()
-        .find(|l| l.contains("is the first bad commit"))
+        .find(|l| l.contains("is the first") && l.contains("bad") && l.contains("commit"))
         .and_then(|l| l.split_whitespace().next())
+        .filter(|s| s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit()))
         .map(|s| s.to_string());
     let _ = git::run_status(&["bisect", "reset"]);
     let _ = git::run_status(&["checkout", "--quiet", &restore]);

@@ -158,9 +158,7 @@ pub fn decide(f: &Facts) -> Vec<String> {
         }
 
         if !f.tested {
-            h.push(format!(
-                "NO test covers it — prove your change with `pith verify` and consider a regression test.",
-            ));
+            h.push("NO test covers it — prove your change with `pith verify` and consider a regression test.".to_string());
         }
 
         if f.dispatch_sites > 0 {

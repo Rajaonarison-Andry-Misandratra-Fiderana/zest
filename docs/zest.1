@@ -1,6 +1,6 @@
 .TH ZEST 1 "2026" "zest 0.1" "User Commands"
 .SH NAME
-zest \- deterministic code substrate for AI agents (magnus \(bu pith \(bu rind \(bu peel)
+zest \- deterministic code substrate for AI agents (grove \(bu magnus \(bu pith \(bu rind \(bu peel)
 .SH SYNOPSIS
 .B zest
 .I symbol
@@ -13,7 +13,7 @@ zest \- deterministic code substrate for AI agents (magnus \(bu pith \(bu rind \
 .RB { guide | install | completions | man }
 .SH DESCRIPTION
 .B zest
-is one command over three small, deterministic, indexless CLIs that compose into a
+is one command over five small, deterministic, indexless CLIs that compose into a
 single decision loop for AI agents: spend tokens reasoning, not searching, and never
 cite an unproven claim. No LLM, no network, real exit codes, sub\-0.2s.
 .PP
@@ -23,6 +23,27 @@ so
 .B zest ws_collapse
 is the shortest possible FIRST LOOK.
 .SH TOOLS
+.TP
+.B grove \fIcmd\fR
+The WHOLE repo, not one symbol.
+.BR map :
+one orientation board \(em shape, entry points, the module dependency graph with cycles
+flagged, the load\-bearing symbols, the heavy ones, what churns, what is dead, and
+.B RISK
+(big AND widely reached AND covered by no test), plus DECIDE hints.
+.BR doc " \fIsymbol\fR:"
+every fact needed to document it \(em full signature, the whole doc block, parameters,
+the state it writes and reads, callees, real call sites verbatim as usage examples,
+covering tests, last commit. Generates no prose.
+.BR check " [\fIfile.md\fR ...]:"
+proves the documentation against the code \(em every backticked symbol must exist,
+every \fIpath:line\fR citation must resolve, and a doc block naming a parameter the
+signature no longer has has drifted.
+.B Exit 1 means the docs lie.
+With
+.B \-\-api
+it also reports exported symbols with no doc block. Defaults to every markdown file
+git tracks.
 .TP
 .B magnus \fIsymbol\fR
 FIRST LOOK: one decision board \(em signature+doc, callees, callers, blast radius,

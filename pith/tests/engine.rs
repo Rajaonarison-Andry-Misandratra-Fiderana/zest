@@ -86,8 +86,7 @@ fn writes_matches_full_access_path() {
 
 #[test]
 fn calls_arg_filter() {
-    let mut opts = Opts::default();
-    opts.arg = Some("true".into());
+    let opts = Opts { arg: Some("true".into()), ..Opts::default() };
     let hits = search_file("t.c", SRC, Lang::C, &prepare(Cmd::Calls("bar".into())), &opts);
     assert_eq!(hits.len(), 1, "arg filter should keep only the true call");
     assert_eq!(hits[0].line, 11);

@@ -285,6 +285,10 @@ fn enclosing_fn(n: Node, src: &[u8], lang: Lang) -> Option<String> {
 
 // ── commands ───────────────────────────────────────────────────────────────
 
+// Wide on purpose: this is the inner extraction loop, called once per file per thread.
+// Bundling the arguments into a struct would mean building that struct per file for no
+// gain — every field is already borrowed from the caller's frame.
+#[allow(clippy::too_many_arguments)]
 fn defs(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, hits: &mut Vec<Hit>, sig: bool) {
     let kind = if sig { Kind::Sig } else { Kind::Def };
     run_q(q, root, src, |m, query| {
@@ -442,6 +446,7 @@ fn refs(q: &Query, _lang: Lang, root: Node, src: &[u8], path: &str, name: &str, 
     });
 }
 
+#[allow(clippy::too_many_arguments)] // same inner-loop reasoning as `defs` above.
 fn calls(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, opts: &Opts, caller_mode: bool, hits: &mut Vec<Hit>) {
     run_q(q, root, src, |m, query| {
         let fnode = match cap(m, query, "fn") {
@@ -556,14 +561,12 @@ fn line_numbered(node: Node, src: &[u8]) -> String {
     let start = node.start_position().row;
     let end = node.end_position().row;
     let mut out = String::new();
-    let mut n = 0;
-    for row in start..=end {
+    for (n, row) in (start..=end).enumerate() {
         if n >= MAX {
             out.push_str(&format!("… +{} more lines (body truncated)\n", end - start + 1 - MAX));
             break;
         }
         out.push_str(&format!("{}\t{}\n", row + 1, s.lines().nth(row).unwrap_or("")));
-        n += 1;
     }
     out
 }
@@ -1107,6 +1110,10 @@ pub fn verify_call(files: &[(String, String, Lang)], caller: &str, callee: &str)
 
 // ── call graph (transitive: `path` and `impact`) ────────────────────────────
 
+/// A resolved call chain: each hop is the function's name plus the site of the call that
+/// led to it (`None` for the first hop, which nothing called).
+pub type CallChain = Vec<(String, Option<(String, usize)>)>;
+
 /// A whole-project direct-call graph. Edges are function→function (a direct call
 /// attributed to its enclosing function). Built per-file with each file's language.
 #[derive(Default)]
@@ -1312,7 +1319,7 @@ fn is_exported(fn_node: Node, lang: Lang) -> bool {
 }
 
 impl Graph {
-    pub fn path(&self, a: &str, b: &str) -> Option<Vec<(String, Option<(String, usize)>)>> {
+    pub fn path(&self, a: &str, b: &str) -> Option<CallChain> {
         if a == b {
             return Some(vec![(a.to_string(), None)]);
         }

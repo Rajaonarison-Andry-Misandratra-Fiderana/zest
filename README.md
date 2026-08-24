@@ -15,7 +15,7 @@
 
 ## In one sentence
 
-zest is three tiny command-line tools that give an **AI coding assistant** fast, exact
+zest is five tiny command-line tools that give an **AI coding assistant** fast, exact
 answers about your code — so it stops guessing with `grep` and stops making things up.
 
 No AI inside zest itself. No database to build. Just your code, an exit code, and an
@@ -35,7 +35,7 @@ files. That has three problems:
 
 zest fixes all three: **one command → one exact answer → an exit code you can trust.**
 
-## The four tools
+## The five tools
 
 | Tool | What it does | Think of it as |
 |---|---|---|
@@ -43,15 +43,38 @@ zest fixes all three: **one command → one exact answer → an exit code you ca
 | **rind** | Tells you if a service is up or down, and why, in one line | the runtime probe |
 | **peel** | Says *when* it broke and *which commit* did it — git read at the symbol level, plus a driverless bisect | the regression finder |
 | **magnus** | Bundles everything into one "decision board" for a symbol + tells the AI what to do next | the boss |
+| **grove** | Answers about the WHOLE repo, not one symbol: what is this codebase, the facts needed to document a symbol, and whether the docs still match the code | the cartographer |
 
 Everything runs through one command:
 
 ```
+zest grove map           # landing in a repo you don't know — one board
 zest <symbol>            # first look at anything — one decision board
 zest pith <cmd> …        # find · extract · prove · edit
 zest rind why <service>  # is it running?
 zest peel suspects <sym> # it used to work — which commit broke it?
+zest grove check *.md    # do the docs still match the code? exit 1 = they lie
 zest guide               # the full cheat-sheet, built into the binary
+```
+
+### Two things only grove can do
+
+**Orient in one call.** `zest grove map` prints the shape of the repo, the module
+dependency graph with cycles flagged, the load-bearing symbols, what churns, what is
+dead — and **RISK**: the functions that are long *and* widely reached *and* covered by no
+test. Each of those three facts is available separately; their intersection is the list
+that says what to do first, and no amount of grepping assembles it.
+
+**Make documentation testable.** Prose about code rots silently: a symbol gets renamed
+and every file that named it is now lying, forever. No compiler reads your README.
+`zest grove check README.md` verifies every backticked symbol and every `path:line`
+citation against the AST, and **exits 1 when the docs lie** — so docs can be checked in
+CI next to the tests.
+
+```
+$ zest grove check README.md
+REFUTED  README.md:75  [no-such-symbol]  build_grph
+         → no definition found — did you mean build_graph?
 ```
 
 ## Benchmarks (real, reproducible — grep still wins raw speed)
@@ -72,7 +95,7 @@ to use zest.
 - **The runner:** headless `claude -p --output-format json --safe-mode`, model Opus 4.8,
   permissions bypassed, **same prompts** in both arms — only the system prompt (which
   toolkit to use) differs. 3 tasks × 2 repetitions per arm = 12 runs. Metrics come
-  straight from the JSON `usage` block: `num_turns`, total context tokens
+  straight from the JSON `usage` block: the turn count, total context tokens
   (input + cache + output), wall-clock, cost. **Both arms produced the correct answer on
   every task** — zest never traded accuracy for tokens.
 - **The 3 tasks** (each a normal thing an agent is asked mid-session):
@@ -202,8 +225,9 @@ Prefer to paste it yourself? The core rule:
 > grep/find/read. `zest <symbol>` first for a decision board; `zest pith …` to
 > locate/extract/edit; `zest pith verify …` to prove a claim before citing it
 > (exit 1 = you're wrong); `zest rind why <service>` for runtime state; `zest peel
-> suspects <sym>` when something used to work. Same question →
-> one tool → act.**
+> suspects <sym>` when something used to work; `zest grove map` when you don't know the
+> repo yet, and `zest grove check <file.md>` before shipping any documentation. Same
+> question → one tool → act.**
 
 Exit codes are the whole point — trust them everywhere:
 **`0`** = found / healthy · **`1`** = nothing / refuted / dead · **`2`** = usage error.

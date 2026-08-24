@@ -12,6 +12,8 @@ There is **one** command: `zest`. Every tool is a subcommand.
 
 ```
 zest <symbol>              FIRST LOOK shortcut — identical to `zest magnus <symbol>`
+zest grove  map            NEW REPO — what IS this codebase, one ranked board
+zest grove  doc <symbol>   the facts to document it · check proves what you wrote
 zest magnus <symbol>       FIRST LOOK — one decision board (facts + what to do)
 zest pith   <cmd> …        locate · extract · prove · edit  (C, C++, Rust, JS/TS/TSX, PHP)
 zest rind   why <service>  runtime state (systemd / /proc) in one line
@@ -21,7 +23,7 @@ zest guide                 print this brief (baked into the binary — no file t
 
 If the first word isn't a known tool it's taken as a symbol, so **`zest <symbol>` is
 the shortest FIRST LOOK** — just name what you're chasing. Never call `magnus`, `pith`,
-`rind` or `peel` bare — always go through `zest`. One entry point, one thing to allow-list.
+`rind`, `peel` or `grove` bare — always go through `zest`. One entry point, one thing to allow-list.
 
 These are deterministic local CLIs: exact AST + git + compiler, no LLM, no index,
 sub-0.2s, real exit codes. Use them **before** grep/find/Read for any structural
@@ -31,6 +33,11 @@ question. Spend tokens reasoning, not searching — and never cite an unproven c
 
 ## The loop (do this, in order)
 
+0. **NEW REPO — `zest grove map`.** Before reading a README or listing a tree: one
+   board with the shape, the module dependency graph (cycles flagged), the
+   load-bearing symbols, what churns, what is dead, and **RISK** — the functions that
+   are big AND widely reached AND covered by no test. Skip this step only if you
+   already know the codebase.
 1. **FIRST LOOK — `zest magnus <symbol>`.** ONE call = a mind-map (signature + doc,
    callees, callers, blast radius, tested?, last commit, callback wiring, runtime
    state) **plus DECIDE hints** that turn each fact into the next action. Read the
@@ -42,13 +49,54 @@ question. Spend tokens reasoning, not searching — and never cite an unproven c
 4. **Edit safely — `zest pith apply …`.** AST-located, auto-rollback on a failing check.
 5. **Runtime, not code — `zest rind why <service>`.** If magnus flags a service FAILED,
    fix the _process_ first; don't edit code blind.
-6. **It USED to work — `zest peel suspects <symbol>`.** A regression is a time
+6. **Writing docs — `zest grove doc <symbol>`, then `zest grove check <file.md>`.**
+   `doc` gathers the facts (full signature, the whole doc block, parameters, what it
+   writes and reads, REAL call sites as usage examples, covering tests, last commit)
+   and generates no prose — you write that. `check` then proves it: every backticked
+   symbol must exist, every `path:line` must resolve. **Exit 1 = your documentation
+   lies.** Run it before shipping any `.md`.
+7. **It USED to work — `zest peel suspects <symbol>`.** A regression is a time
    question, not a code question. peel ranks the recent commits against the symbol
    and its callers in seconds, and `zest peel regress --test '<cmd>'` proves the
    winner by bisecting — driverless, it finds its own known-good commit.
 
-Rule: same question → ONE tool. `magnus` to decide, `pith` to act/prove, `rind` for
-the runtime half, `peel` for the "since when" half.
+Rule: same question → ONE tool. `grove` for the repo scale, `magnus` to decide, `pith`
+to act/prove, `rind` for the runtime half, `peel` for the "since when" half.
+
+---
+
+## `zest grove` — the whole repo, and the docs written about it
+
+```
+zest grove map                    # what IS this codebase — one ranked board
+zest grove map --json             # same, machine-readable
+zest grove map --budget 3         # fewer rows per section
+zest grove doc <symbol>           # every fact needed to document it (no prose generated)
+zest grove check <file.md> …      # prove the docs against the code — exit 1 = they lie
+zest grove check                  # every markdown file git tracks
+zest grove check --api            # also: exported symbols with no doc block
+```
+
+**`map`** — `SHAPE` (files, lines, languages, biggest modules) · `ENTRY` (entry points,
+exported surface, tests, callback-wired) · `MODULES` (the module dependency graph, with
+cycles flagged) · `CORE` (the load-bearing symbols, by how much of the codebase reaches
+them) · `HEAVY` (longest definitions) · `CHURN` (most-changed files) · `RISK` (big AND
+widely reached AND **no covering test**) · `DEAD` · then `DECIDE` hints.
+
+`MODULES` may report edges it could not attribute, and says how many. That is not a bug:
+the call graph resolves by NAME, so when a callee is a homonym defined outside the
+caller's module, nothing but types could tell the two apart. The board states the gap
+instead of guessing — `zest pith defs <name>` shows the homonyms.
+
+**`doc`** gathers, it does not write. Full signature, the WHOLE existing doc block,
+parameters, the state it writes and reads, callees, **real call sites verbatim** (use one
+as the example — it is the only snippet guaranteed to compile), the tests that cover it,
+and the commit that last changed it.
+
+**`check`** is `pith verify` for prose. It skips fenced code blocks, and only checks
+tokens that look like identifiers (an underscore, a `()`, or lowerCamelCase in a repo
+that uses it) — so `grep`, `zest` and `JavaScript` in ordinary prose are never reported.
+A typo gets a near-miss: *did you mean `build_graph`?*
 
 ---
 

@@ -11,8 +11,11 @@ fn pith_available() -> bool {
     Command::new("pith").arg("--help").output().map(|o| o.status.success()).unwrap_or(false)
 }
 
-fn repo() -> PathBuf {
-    let d = std::env::temp_dir().join("magnus_it");
+/// A private repo per test. Sharing one directory made the two tests race: both call
+/// `remove_dir_all` and re-init while the other is mid-`git`, so a parallel run failed
+/// intermittently on whichever lost.
+fn repo(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("magnus_it_{}", tag));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     fs::write(d.join("m.c"), "int add(int a,int b){return a+b;}\nint main(void){return add(1,2);}\n").unwrap();
@@ -28,7 +31,7 @@ fn magnus_board_reflects_real_pith_output() {
         eprintln!("skipping: pith not on PATH");
         return;
     }
-    let d = repo();
+    let d = repo("board");
     let out = Command::new(env!("CARGO_BIN_EXE_magnus"))
         .current_dir(&d)
         .args(["add", "--no-runtime"])
@@ -49,7 +52,7 @@ fn magnus_flags_hallucinated_name() {
     if !pith_available() {
         return;
     }
-    let d = repo();
+    let d = repo("hallucinated");
     let out = Command::new(env!("CARGO_BIN_EXE_magnus"))
         .current_dir(&d)
         .args(["nonexistent_symbol_xyz", "--no-runtime"])

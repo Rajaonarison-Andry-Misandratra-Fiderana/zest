@@ -19,11 +19,11 @@ command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1 || {
 }
 
 PREFIX="${PREFIX:-$HOME/.local}"; BINDIR="$PREFIX/bin"
-echo "zest: building zest + pith + rind + magnus + peel (release)…"
+echo "zest: building zest + pith + rind + magnus + peel + grove (release)…"
 cargo build --release --workspace
 mkdir -p "$BINDIR"
-for b in zest pith rind magnus peel; do install -m 0755 "target/release/$b" "$BINDIR/$b"; done
-echo "zest: installed → $BINDIR/{zest,pith,rind,magnus,peel}"
+for b in zest pith rind magnus peel grove; do install -m 0755 "target/release/$b" "$BINDIR/$b"; done
+echo "zest: installed → $BINDIR/{zest,pith,rind,magnus,peel,grove}"
 case ":$PATH:" in *":$BINDIR:"*) : ;; *) echo "zest: note — $BINDIR not on PATH";; esac
 
 # Man page → `man zest`.
