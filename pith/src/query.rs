@@ -730,6 +730,7 @@ pub fn locate_symbol(files: &[(String, String, Lang)], name: &str) -> Vec<DefLoc
 /// This is what a doc consumer needs and what `sig` deliberately withholds: `sig` is
 /// budget-shaped for an agent scanning many hits, this is depth-shaped for one symbol.
 pub struct SymbolDoc {
+    pub name: String,
     pub path: String,
     pub line: usize,
     pub sig: String,
@@ -777,6 +778,7 @@ pub fn symbol_doc(files: &[(String, String, Lang)], name: &str) -> Vec<SymbolDoc
                 let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
                 let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
                 local.push(SymbolDoc {
+                    name: name.to_string(),
                     path: label.clone(),
                     line: outer.start_position().row + 1,
                     sig: signature_of(outer, bytes),
@@ -789,6 +791,62 @@ pub fn symbol_doc(files: &[(String, String, Lang)], name: &str) -> Vec<SymbolDoc
         })
         .collect();
     out.sort_by(|a, b| a.is_proto.cmp(&b.is_proto).then_with(|| a.path.cmp(&b.path)).then_with(|| a.line.cmp(&b.line)));
+    out
+}
+
+/// EVERY definition in the file set with its doc block and parameters, in ONE parallel
+/// walk.
+///
+/// `symbol_doc` answers about one name and re-walks the tree to do it. Anything that
+/// asks about the whole public surface — "which exported symbols have no doc", "which
+/// doc blocks name a parameter that is gone" — would otherwise call it once per symbol
+/// and re-parse the repo hundreds of times. This is the same work, done once.
+pub fn all_symbol_docs(files: &[(String, String, Lang)]) -> Vec<SymbolDoc> {
+    let mut defs_qs: HashMap<Lang, Query> = HashMap::new();
+    for &lang in &Lang::ALL {
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.defs_q()) {
+            defs_qs.insert(lang, q);
+        }
+    }
+    let mut out: Vec<SymbolDoc> = files
+        .par_iter()
+        .flat_map_iter(|(label, src, lang)| {
+            let mut local: Vec<SymbolDoc> = Vec::new();
+            let bytes = src.as_bytes();
+            let dq = match defs_qs.get(lang) {
+                Some(q) => q,
+                None => return local.into_iter(),
+            };
+            let tree = match parse_with(*lang, src) {
+                Some(t) => t,
+                None => return local.into_iter(),
+            };
+            run_q(dq, tree.root_node(), bytes, |m, query| {
+                let decl = match cap(m, query, "decl") {
+                    Some(n) => n,
+                    None => return,
+                };
+                let name = match base_ident(decl, bytes, *lang) {
+                    Some((_, s)) => s,
+                    None => return,
+                };
+                let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
+                let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+                let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
+                local.push(SymbolDoc {
+                    name,
+                    path: label.clone(),
+                    line: outer.start_position().row + 1,
+                    sig: signature_of(outer, bytes),
+                    doc: doc_block(outer, bytes),
+                    params: params_of(outer, bytes, *lang),
+                    is_proto,
+                });
+            });
+            local.into_iter()
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.line.cmp(&b.line)));
     out
 }
 

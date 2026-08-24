@@ -1,12 +1,14 @@
-//! zest — one command over the four agent tools.
+//! zest — one command over the five agent tools.
 //!
-//! `zest <tool> [args…]` dispatches in-process to `magnus`, `pith`, or `rind`, so a
-//! single binary on PATH covers the whole loop:
+//! `zest <tool> [args…]` dispatches in-process to `magnus`, `pith`, `rind`, `peel` or
+//! `grove`, so a single binary on PATH covers the whole loop:
 //!
+//!     zest grove map           ← NEW REPO: what IS this codebase, one board
 //!     zest magnus <symbol>     ← FIRST LOOK: decision board (pith + rind)
 //!     zest pith <cmd> …        locate · extract · prove · edit
 //!     zest rind why <service>  runtime state in one line
 //!     zest peel suspects <sym> WHEN it broke + which commit did it
+//!     zest grove doc <sym>     facts to document it · `grove check` proves the prose
 //!
 //! Everything after the tool name is forwarded verbatim to that tool's own CLI, so
 //! `zest pith brief foo --json` behaves exactly like the standalone `pith brief foo
@@ -14,14 +16,14 @@
 //! subprocess hop between them.
 //!
 //! First-word ergonomics: if the first argument isn't a known tool (`magnus`/`pith`/
-//! `rind`/`peel`/`guide`), it's taken as a symbol and routed to magnus — so `zest ws_collapse`
+//! `rind`/`peel`/`grove`/`guide`), it's taken as a symbol and routed to magnus — so `zest ws_collapse`
 //! is the FIRST LOOK, the shortest possible thing to type.
 
 mod meta;
 
 use std::process::exit;
 
-const HELP: &str = r#"zest — one command over the four agent tools (magnus · pith · rind · peel)
+const HELP: &str = r#"zest — one command over the five agent tools (grove · magnus · pith · rind · peel)
 
 USAGE
     zest <tool> [args…]
@@ -30,6 +32,10 @@ USAGE
 TOOLS
     <symbol>                  SHORTCUT: `zest <symbol>` == `zest magnus <symbol>`.
                               The FIRST LOOK — just name the thing you're chasing.
+    grove  <cmd>              the WHOLE REPO, not one symbol: map · doc · check.
+                              `grove map` in an unfamiliar repo · `grove doc <sym>`
+                              gathers the facts to document it · `grove check <f.md>`
+                              proves the prose (exit 1 = the docs lie).
     magnus <symbol>           decision board — one mind-map (pith + rind) + DECIDE
                               hints. Read the board, decide, act.
     pith   <cmd> <name>       locate · extract · prove · edit (C, C++, Rust, JS/TS/TSX, PHP)
@@ -48,8 +54,10 @@ OPTIONS
     -h, --help, version       this text / the zest version
 
 EXAMPLES
+    zest grove map            ← landing in a repo you don't know
     zest ws_collapse          ← the shortcut: straight to the board
     zest magnus ws_collapse
+    zest grove doc resize      ← then write the doc, then `zest grove check <f.md>`
     zest pith brief resize
     zest pith verify calls a b
     zest rind why lemond
@@ -84,6 +92,7 @@ fn main() {
         "pith" => pith::cli::run(rest),
         "rind" => rind::cli::run(rest),
         "peel" => peel::cli::run(rest),
+        "grove" => grove::cli::run(rest),
         "install" => meta::install(),
         "completions" | "completion" => meta::completions(rest.first().map(|s| s.as_str())),
         "man" => meta::man(),

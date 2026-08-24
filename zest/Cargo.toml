@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest"
-description = "The zest multiplexer: one command over the three agent tools — `zest magnus|pith|rind …`. Dispatches in-process to each tool's library entry point."
+description = "The zest multiplexer: one command over the five agent tools — `zest magnus|pith|rind|peel|grove …`. Dispatches in-process to each tool's library entry point."
 
 [[bin]]
 name = "zest"
@@ -15,3 +15,4 @@ magnus = { path = "../magnus" }
 pith = { path = "../pith" }
 rind = { path = "../rind" }
 peel = { path = "../peel" }
+grove = { path = "../grove" }

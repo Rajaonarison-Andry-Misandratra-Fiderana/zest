@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pith", "rind", "magnus", "peel", "zest"]
+members = ["pith", "rind", "magnus", "peel", "grove", "zest"]
 
 # One release profile for the whole workspace (members must not declare their own).
 [profile.release]

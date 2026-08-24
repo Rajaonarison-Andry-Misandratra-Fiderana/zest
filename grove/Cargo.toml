@@ -1,0 +1,15 @@
+[package]
+name = "grove"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest"
+description = "Repo-level orientation for agents: one board that says what a codebase IS, a fact dossier to write docs from, and a deterministic check that the docs still match the code."
+
+[[bin]]
+name = "grove"
+path = "src/main.rs"
+
+[dependencies]
+pith = { path = "../pith" }
+peel = { path = "../peel" }
