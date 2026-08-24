@@ -129,6 +129,8 @@ The other half: what a single command costs and returns.
 |---|---|---|---|
 | find callers of `dispatch` | 54 tok / 108 ms | 697 tok / 9 ms (`grep -rn`) | **zest 13× leaner output** |
 | show body of `find_symbols` | 775 tok / 103 ms | 11,187 tok / 7 ms (`cat` the file) | **zest 14× leaner** |
+| gather the facts to document a function | 748 tok / 705 ms | 15,688 tok / 5 ms (`cat` the file) | **zest 21× leaner** |
+| orient in an unfamiliar repo | 677 tok / 418 ms | 207 tok / 55 ms (`find -name '*.rs'`) | tie on size — but `find` names files, not architecture |
 | verify a symbol exists | 14 tok / 267 ms | 21 tok / 8 ms (`grep`) | tie |
 
 ### What this actually means

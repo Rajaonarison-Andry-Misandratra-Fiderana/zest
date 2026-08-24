@@ -12,13 +12,18 @@ MODEL="${MODEL:-claude-opus-4-8}"
 REPS="${REPS:-2}"
 echo "task,arm,rep,num_turns,input_tokens,cache_read,output_tokens,total_ctx_tokens,cost_usd,duration_ms,result_snippet" > "$CSV"
 
-ZEST_SYS="The CLIs magnus/pith/rind ('zest') are installed and on PATH — deterministic AST+git tools. PREFER them over grep/find/Read for any structural code question. 'zest <symbol>' = full board (sig, callers, callees, blast radius, tested?). 'zest pith callers|callees|show|impact|members <fn>', 'zest pith verify exists <sym>'. One call answers most questions."
-BASE_SYS="Use ONLY standard Unix tools (grep, find, sed, cat, wc) and file reading. The tools magnus/pith/rind/zest are OFF-LIMITS for this task."
+ZEST_SYS="The CLIs magnus/pith/rind/peel/grove ('zest') are installed and on PATH — deterministic AST+git tools. PREFER them over grep/find/Read for any structural code question. 'zest <symbol>' = full board (sig, callers, callees, blast radius, tested?). 'zest pith callers|callees|show|impact|members <fn>', 'zest pith verify exists <sym>'. 'zest grove map' = the whole repo in one board (modules, dependencies, cycles, core symbols, and the big/widely-reached/untested list). 'zest grove doc <sym>' = the facts to document a symbol. 'zest grove check <file.md>' = which symbols a markdown file cites that do not exist. One call answers most questions."
+BASE_SYS="Use ONLY standard Unix tools (grep, find, sed, cat, wc) and file reading. The tools magnus/pith/rind/peel/grove/zest are OFF-LIMITS for this task."
 
 declare -A TASKS=(
   [A]="In this repository, which function(s) contain call sites of the function named 'dispatch'? Give the containing function name(s) and the exact number of call sites."
   [B]="For the function 'build_graph' in this repo: is it covered by any test, and how many functions transitively reach it (its blast radius)? Give the number."
   [C]="Show the full body of the function 'find_symbols' and list the names of the functions it calls."
+  # D and E are the repo-scale tasks grove exists for. They are where the gap should be
+  # widest: neither has a single-command Unix answer, so the baseline arm has to read its
+  # way to one — which is exactly the loop being measured.
+  [D]="Describe the architecture of this repository: its modules, which module depends on which, and name the three functions most at risk (long, widely depended on, and covered by no test). Be specific."
+  [E]="Read README.md and report every symbol it names in backticks that does NOT exist in this codebase. If there are none, say so."
 )
 
 run() { # task arm rep sys prompt
