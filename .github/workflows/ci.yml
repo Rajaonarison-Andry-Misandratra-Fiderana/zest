@@ -33,7 +33,14 @@ jobs:
       - name: Test
         run: cargo test --workspace --release
 
-      # Advisory: surface clippy lints without failing the build.
-      - name: Clippy (advisory)
-        continue-on-error: true
-        run: cargo clippy --workspace --all-targets
+      # Hard gate: the tree is clippy-clean, and the two deliberate exceptions carry an
+      # explicit allow with the reason. Letting a warning back in costs nothing to fix
+      # now and is never fixed later.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Dogfood: zest ships a tool that proves documentation against the code, so this
+      # repo's own docs are held to it. Exit 1 means a markdown file cites a symbol that
+      # does not exist, or a path:line that does not resolve.
+      - name: Docs match the code
+        run: ./target/release/zest grove check
