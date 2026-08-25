@@ -18,6 +18,13 @@
 //! parameters, the state it writes and reads, its callees, real call sites verbatim as
 //! usage examples, the tests that cover it, and the commit that last changed it.
 //!
+//! `api` — the public surface, ranked by how much of the tree reaches it and by whether
+//! it carries a doc block: what to document, in the order worth documenting it.
+//!
+//! `stale` — which documents the code has moved on from, by comparing the commit that
+//! last touched the prose with the commits that last touched the files it cites. A
+//! ranking, not a verdict: old is not the same as wrong.
+//!
 //! `check` — the proof. Backticked symbols and `path:line` citations in a markdown file
 //! are verified against the code; undocumented public API and doc blocks that name
 //! parameters the signature no longer has are reported. Exit 1 = the docs lie.
@@ -30,11 +37,13 @@
 //! Exit codes are the contract: 0 = answered / clean, 1 = nothing found / findings,
 //! 2 = usage.
 
+pub mod api;
 pub mod check;
 pub mod cli;
 pub mod doc;
 pub mod map;
 pub mod project;
+pub mod stale;
 
 /// Repo-relative top-level component of a path — the "module" grove groups by.
 /// `pith/src/query.rs` → `pith`. A file at the root is its own module.

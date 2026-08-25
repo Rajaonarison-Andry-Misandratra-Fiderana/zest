@@ -362,3 +362,115 @@ fn map_json_carries_the_project_block() {
     assert!(s.contains("\"project\":"), "no project block in JSON:\n{}", s);
     assert!(s.contains("go test ./..."), "go test command missing from JSON:\n{}", s);
 }
+
+// ── api ─────────────────────────────────────────────────────────────────────
+
+/// A Rust fixture, because `pub` is a real visibility marker: C has none, so its whole
+/// surface is "every definition" and there is nothing to rank.
+const LIB_RS: &str = r#"
+/// Documented, and everything goes through it.
+pub fn front_door(n: i32) -> i32 { inner(n) }
+
+pub fn undocumented_door(n: i32) -> i32 { inner(n) }
+
+fn inner(n: i32) -> i32 { n * 2 }
+"#;
+
+fn apidir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("grove_cli_{}", tag));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(d.join("src")).unwrap();
+    fs::write(d.join("src/lib.rs"), LIB_RS).unwrap();
+    fs::write(d.join("Cargo.toml"), "[package]\nname = \"x\"\nversion = \"0.1.0\"\n").unwrap();
+    d
+}
+
+#[test]
+fn api_lists_the_public_surface_and_marks_what_is_undocumented() {
+    let d = apidir("api");
+    let out = run(&d, &["api"]);
+    assert!(out.status.success(), "api exited {:?}", out.status);
+    let s = stdout(&out);
+    assert!(s.contains("front_door") && s.contains("undocumented_door"), "public fns missing:\n{}", s);
+    assert!(!s.contains(" inner "), "a private fn is not API:\n{}", s);
+    assert!(s.contains("NO doc block"), "undocumented entry not marked:\n{}", s);
+    assert!(s.contains("1 undocumented"), "header count wrong:\n{}", s);
+}
+
+#[test]
+fn api_filters_and_emits_json() {
+    let d = apidir("api_json");
+    let s = stdout(&run(&d, &["api", "--json"]));
+    assert!(s.contains("\"documented\":true"), "documented flag missing:\n{}", s);
+    assert!(s.contains("\"documented\":false"), "undocumented flag missing:\n{}", s);
+    let filtered = stdout(&run(&d, &["api", "front_door"]));
+    assert!(filtered.contains("front_door"), "filter dropped its own match:\n{}", filtered);
+    assert!(!filtered.contains("undocumented_door"), "filter did not narrow:\n{}", filtered);
+}
+
+// ── stale ───────────────────────────────────────────────────────────────────
+
+fn git(dir: &PathBuf, args: &[&str]) {
+    let st = Command::new("git").current_dir(dir).args(args).output().unwrap();
+    assert!(st.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&st.stderr));
+}
+
+/// A commit at a FIXED date. `--date` only moves the author date, and staleness compares
+/// COMMITTER dates — without this the fixture's two commits land in the same second and
+/// the test proves nothing.
+fn git_commit_at(dir: &PathBuf, msg: &str, when: &str) {
+    let st = Command::new("git")
+        .current_dir(dir)
+        .args(["commit", "-q", "-m", msg])
+        .env("GIT_AUTHOR_DATE", when)
+        .env("GIT_COMMITTER_DATE", when)
+        .output()
+        .unwrap();
+    assert!(st.status.success(), "git commit failed: {}", String::from_utf8_lossy(&st.stderr));
+}
+
+/// A repo where the doc was committed first and the code it cites moved afterwards —
+/// the exact shape `stale` exists to find.
+fn staledir(tag: &str) -> PathBuf {
+    let d = workdir(tag);
+    git(&d, &["init", "-q"]);
+    git(&d, &["config", "user.email", "t@example.com"]);
+    git(&d, &["config", "user.name", "t"]);
+    fs::write(d.join("notes.md"), "# Notes\n\nThe engine entry point is `hot_path`.\n").unwrap();
+    git(&d, &["add", "."]);
+    git_commit_at(&d, "docs and code", "2020-01-01T00:00:00 +0000");
+    // Code moves; the prose does not.
+    fs::write(d.join("core/engine.c"), format!("{}\n// later change\n", ENGINE)).unwrap();
+    git(&d, &["add", "."]);
+    git_commit_at(&d, "engine: later change", "2020-06-01T00:00:00 +0000");
+    d
+}
+
+#[test]
+fn stale_ranks_documents_whose_subject_moved_after_them() {
+    let d = staledir("stale");
+    let out = run(&d, &["stale"]);
+    assert!(out.status.success(), "stale must not fail the build: {:?}", out.status);
+    let s = stdout(&out);
+    assert!(s.contains("notes.md"), "the stale doc was not reported:\n{}", s);
+    assert!(s.contains("core/engine.c"), "the mover was not named:\n{}", s);
+    assert!(s.contains("engine: later change"), "the commit subject is the point:\n{}", s);
+}
+
+#[test]
+fn stale_says_nothing_when_the_docs_are_newer_than_the_code() {
+    let d = staledir("stale_current");
+    fs::write(d.join("notes.md"), "# Notes\n\nStill about `hot_path`, and rewritten since.\n").unwrap();
+    git(&d, &["add", "."]);
+    git_commit_at(&d, "docs: rewrite", "2021-01-01T00:00:00 +0000");
+    // Ask about that one file: the fixture's other docs are deliberately stale.
+    let s = stdout(&run(&d, &["stale", "notes.md"]));
+    assert!(s.contains("CURRENT"), "a doc newer than its code is not stale:\n{}", s);
+}
+
+#[test]
+fn stale_outside_a_repo_is_a_usage_error_not_a_finding() {
+    let d = workdir("stale_nogit");
+    let out = run(&d, &["stale", "ok.md"]);
+    assert_eq!(out.status.code(), Some(2), "staleness needs git dates");
+}

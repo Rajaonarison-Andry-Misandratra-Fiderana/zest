@@ -126,12 +126,12 @@ fn lang_name(l: pith::lang::Lang) -> &'static str {
 /// Both are read off the source, so a filtered-out symbol can be checked by eye. The
 /// cost is that method-heavy codebases (JS, PHP) show a thinner board; the alternative
 /// is a board that is confidently wrong, which is worse.
-struct Attribution {
+pub(crate) struct Attribution {
     ok: HashSet<String>,
 }
 
 impl Attribution {
-    fn build(pairs: &Files, g: &Graph, defs: &[query::DefSize]) -> Attribution {
+    pub(crate) fn build(pairs: &Files, g: &Graph, defs: &[query::DefSize]) -> Attribution {
         let mut def_count: HashMap<&str, usize> = HashMap::new();
         for d in defs {
             *def_count.entry(d.name.as_str()).or_insert(0) += 1;
@@ -163,7 +163,7 @@ impl Attribution {
         Attribution { ok }
     }
 
-    fn has(&self, name: &str) -> bool {
+    pub(crate) fn has(&self, name: &str) -> bool {
         self.ok.contains(name)
     }
 

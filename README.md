@@ -53,8 +53,24 @@ zest <symbol>            # first look at anything — one decision board
 zest pith <cmd> …        # find · extract · prove · edit
 zest rind why <service>  # is it running?
 zest peel suspects <sym> # it used to work — which commit broke it?
+zest grove api           # the public surface, ranked — what to document first
+zest grove stale         # which docs the code moved on from
 zest grove check *.md    # do the docs still match the code? exit 1 = they lie
 zest guide               # the full cheat-sheet, built into the binary
+```
+
+### The documentation loop
+
+`map` to orient · `api` to see what is exposed and undocumented · `doc <symbol>` to
+gather the facts for one · write the prose yourself · `check` to prove it · `stale` to
+find, later, which document the code has since moved past. Every step is derived from the
+AST and git, and every step exits with a code, so any of them can be a CI gate.
+
+```
+$ zest grove stale
+╭─ GROVE STALE · 3 of 8 document(s) behind their code ─────────
+│ docs/dock-design.md  — 49 days behind (12 cited file(s), doc last touched 2026-07-07)
+│     src/lemon.c moved in c9fd8d5 "fix(shell): the compositor decides the bar is gone"
 ```
 
 ### Two things only grove can do

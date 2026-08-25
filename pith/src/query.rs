@@ -780,6 +780,10 @@ pub struct SymbolDoc {
     pub doc: Option<String>,
     pub params: Vec<String>,
     pub is_proto: bool,
+    /// Is THIS definition public, by its own language's rule? Per-site, unlike the
+    /// graph's name-keyed `exported_names`: two modules can each define `run`, one
+    /// public and one private, and only the site knows which is which.
+    pub exported: bool,
 }
 
 /// Every definition site of `name` with its full doc block and parameter list.
@@ -828,6 +832,7 @@ pub fn symbol_doc(files: &[(String, String, Lang)], name: &str) -> Vec<SymbolDoc
                     doc: doc_block(outer, bytes),
                     params: params_of(outer, bytes, *lang),
                     is_proto,
+                    exported: is_exported(outer, *lang, name),
                 });
             });
             local.into_iter()
@@ -877,6 +882,7 @@ pub fn all_symbol_docs(files: &[(String, String, Lang)]) -> Vec<SymbolDoc> {
                 let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
                 let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
                 local.push(SymbolDoc {
+                    exported: is_exported(outer, *lang, &name),
                     name,
                     path: label.clone(),
                     line: outer.start_position().row + 1,

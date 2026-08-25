@@ -99,6 +99,20 @@ pub fn log_range(file: &str, start: usize, end: usize, limit: usize) -> Vec<Comm
         .unwrap_or_default()
 }
 
+/// Unix timestamp of the last commit touching `path`, or None if git has never seen it.
+/// A number rather than a `Commit` because the only question asked of it is "which is
+/// newer", and dates as strings do not answer that.
+pub fn last_commit_epoch(path: &str) -> Option<i64> {
+    let out = run(&["log", "-1", "--format=%ct", "--", path])?;
+    out.trim().parse().ok()
+}
+
+/// The last commit touching `path` — subject and date, for saying WHAT moved.
+pub fn last_commit_of(path: &str) -> Option<Commit> {
+    let out = run(&["log", "-1", FMT, "--date=short", "--", path])?;
+    Commit::parse(out.lines().next()?)
+}
+
 /// The most recent commit whose diff mentions `needle` (`git log -S`), or None if the
 /// string has never been in this history. Answers the one question that separates a
 /// stale document from an invented one: was this ever true?

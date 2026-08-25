@@ -135,7 +135,7 @@ pub fn run(pairs: &Files, args: &[String], opts: &Opts, api: bool, strict: bool,
 
 /// Markdown files git tracks — the default target set, so `grove check` with no
 /// arguments checks everything the project actually ships.
-fn tracked_markdown() -> Vec<String> {
+pub(crate) fn tracked_markdown() -> Vec<String> {
     if !peel::git::in_repo() {
         return Vec::new();
     }
@@ -268,7 +268,7 @@ fn check_markdown(
 /// The contents of every `…` span on a line. Double-backtick spans are handled by the
 /// same scan: the inner text simply starts and ends with a backtick, which `identifier`
 /// then rejects.
-fn backticked(line: &str) -> Vec<String> {
+pub(crate) fn backticked(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = line;
     while let Some(start) = rest.find('`') {
@@ -546,14 +546,14 @@ fn non_source_files() -> Vec<String> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LinkKind {
+pub(crate) enum LinkKind {
     File,
     Anchor,
 }
 
 /// Every markdown link target on a line — `[text](target)` and `![alt](target)` — with
 /// whether it points at a file or at a heading in this same file.
-fn links(line: &str) -> Vec<(String, LinkKind)> {
+pub(crate) fn links(line: &str) -> Vec<(String, LinkKind)> {
     let mut out = Vec::new();
     let bytes: Vec<char> = line.chars().collect();
     let mut i = 0;
@@ -866,11 +866,13 @@ fn is_bare_identifier(s: &str) -> bool {
 /// Exported symbols with no doc block at all — the public surface a reader meets first.
 /// Behind `--api` because, unlike the other two checks, this is a coverage report and
 /// can be legitimately long in a young codebase.
-fn undocumented_api(g: &query::Graph, all: &[query::SymbolDoc]) -> Vec<Finding> {
-    let exported: std::collections::HashSet<&str> = g.exported_names().into_iter().collect();
+fn undocumented_api(_g: &query::Graph, all: &[query::SymbolDoc]) -> Vec<Finding> {
     let mut out = Vec::new();
     for def in all {
-        if def.is_proto || def.doc.is_some() || !exported.contains(def.name.as_str()) {
+        // Per-SITE visibility: the graph's exported set is keyed by name, so a private
+        // `run` in one module inherited the public `run` of another and was reported as
+        // undocumented API it is not.
+        if def.is_proto || def.doc.is_some() || !def.exported {
             continue;
         }
         out.push(Finding {

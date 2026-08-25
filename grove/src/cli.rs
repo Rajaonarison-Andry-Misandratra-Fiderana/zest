@@ -9,6 +9,8 @@ const HELP: &str = r#"grove — the whole-repo tool: orient, document, prove the
 USAGE
     grove map                    what IS this codebase — one ranked board
     grove doc   <symbol>         every fact needed to document one symbol
+    grove api   [path|name]      the public surface, ranked — what to document first
+    grove stale [file.md …]      which docs the code moved on from (git dates, exit 0)
     grove check [file.md …]      do the docs still match the code? exit 1 = they lie
 
 WHAT IT DOES
@@ -115,9 +117,11 @@ pub fn run(args: &[String]) -> i32 {
                 2
             }
         },
+        "stale" | "rot" => crate::stale::run(&pairs, rest, &opts),
+        "api" | "surface" => crate::api::run(&pairs, rest, &opts),
         "check" | "verify" | "lint" => crate::check::run(&pairs, rest, &opts, api, strict, history),
         other => {
-            eprintln!("grove: unknown command '{}' (map | doc | check)", other);
+            eprintln!("grove: unknown command '{}' (map | doc | api | check | stale)", other);
             2
         }
     }

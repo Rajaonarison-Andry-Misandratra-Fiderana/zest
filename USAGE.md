@@ -72,6 +72,8 @@ zest grove map                    # what IS this codebase — one ranked board
 zest grove map --json             # same, machine-readable
 zest grove map --budget 3         # fewer rows per section
 zest grove doc <symbol>           # every fact needed to document it (no prose generated)
+zest grove api  [path|name]       # the public surface, ranked — what to document first
+zest grove stale [file.md …]      # which docs the code moved on from (git dates)
 zest grove check <file.md> …      # prove the docs against the code — exit 1 = they lie
 zest grove check --history …      # missing names: deleted (which commit?) vs never true
 zest grove check --strict …       # also list names that exist but define nothing
