@@ -317,3 +317,48 @@ fn check_honours_the_in_file_opt_out() {
     assert!(!s.contains("their_function"), "opt-out marker ignored:\n{}", s);
     assert_eq!(out.status.code(), Some(0), "an opted-out file must not fail the run");
 }
+
+// ── map: the project half (how do I build and test this?) ───────────────────
+
+#[test]
+fn map_reports_the_toolchain_and_its_commands() {
+    let d = workdir("project_js");
+    fs::write(
+        d.join("package.json"),
+        "{\n \"name\": \"x\",\n \"scripts\": { \"build\": \"tsc\", \"test\": \"vitest run\", \"lint\": \"eslint .\" }\n}\n",
+    )
+    .unwrap();
+    fs::write(d.join("pnpm-lock.yaml"), "lockfileVersion: 6\n").unwrap();
+    let s = stdout(&run(&d, &["map"]));
+    assert!(s.contains("PROJECT"), "no PROJECT section:\n{}", s);
+    // The LOCKFILE decides the runner — `npm ci` in a pnpm repo is a wasted ten minutes.
+    assert!(s.contains("pnpm test"), "package manager not taken from the lockfile:\n{}", s);
+    assert!(s.contains("pnpm run lint"), "declared script not listed:\n{}", s);
+}
+
+#[test]
+fn map_prefers_the_repo_s_own_build_file_over_the_language_default() {
+    let d = workdir("project_make");
+    fs::write(d.join("Makefile"), "all:\n\tcc core/engine.c\n\ntest:\n\t./run-tests\n\nfmt:\n\tclang-format -i\n").unwrap();
+    let s = stdout(&run(&d, &["map"]));
+    assert!(s.contains("make test"), "Makefile test target not surfaced:\n{}", s);
+    assert!(s.contains("make all") || s.contains("build: make all"), "build target not surfaced:\n{}", s);
+    // and the DECIDE block tells the agent what "green" means here
+    assert!(s.contains("test command"), "no decide line about the test command:\n{}", s);
+}
+
+#[test]
+fn map_says_so_when_there_is_no_project_metadata_at_all() {
+    let d = workdir("project_bare");
+    let s = stdout(&run(&d, &["map"]));
+    assert!(s.contains("bare source tree"), "a manifest-less tree should say so:\n{}", s);
+}
+
+#[test]
+fn map_json_carries_the_project_block() {
+    let d = workdir("project_json");
+    fs::write(d.join("go.mod"), "module example.com/x\n\ngo 1.22\n").unwrap();
+    let s = stdout(&run(&d, &["map", "--json"]));
+    assert!(s.contains("\"project\":"), "no project block in JSON:\n{}", s);
+    assert!(s.contains("go test ./..."), "go test command missing from JSON:\n{}", s);
+}

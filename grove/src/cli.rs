@@ -16,7 +16,8 @@ WHAT IT DOES
     about the prose written around it. It generates nothing — no model, no
     invented text: it ranks, compresses and proves, and you do the writing.
 
-    map    shape · entry points · module dependency graph (cycles flagged) · the
+    map    shape · the PROJECT (toolchains, and the build/test/run commands they
+           declare) · entry points · module dependency graph (cycles flagged) · the
            load-bearing symbols · the heavy ones · what churns · what is dead ·
            and RISK: big AND widely reached AND covered by no test.
     doc    full signature, the WHOLE existing doc block, parameters, the state it

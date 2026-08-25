@@ -44,12 +44,13 @@ pub fn run(pairs: &Files, opts: &Opts) -> i32 {
     let churn = churn_files(CHURN_DEPTH, opts.budget.min(6));
     let risk = risk_symbols(&defs, &g, opts.budget.min(6));
     let (dead, _total) = g.dead(&[]);
+    let project = crate::project::detect();
 
     if opts.json {
-        emit_json(&g, &shape, &modules, hidden_edges, &cycles, &core, &heavy, &churn, &risk, &dead);
+        emit_json(&g, &shape, &project, &modules, hidden_edges, &cycles, &core, &heavy, &churn, &risk, &dead);
         return 0;
     }
-    emit_text(&g, &shape, &modules, hidden_edges, ambiguous, &cycles, &core, &heavy, &churn, &risk, &dead);
+    emit_text(&g, &shape, &project, &modules, hidden_edges, ambiguous, &cycles, &core, &heavy, &churn, &risk, &dead);
     0
 }
 
@@ -461,6 +462,7 @@ fn risk_symbols(defs: &[query::DefSize], g: &Graph, n: usize) -> Vec<Heavy> {
 fn emit_text(
     g: &Graph,
     shape: &Shape,
+    project: &crate::project::Project,
     modules: &[ModuleEdge],
     hidden_edges: usize,
     ambiguous: usize,
@@ -488,6 +490,8 @@ fn emit_text(
     if !listed.is_empty() {
         println!("│          {}{}", listed.join(" · "), tail(more));
     }
+
+    emit_project(project);
 
     let entries = entry_counts(g);
     println!(
@@ -560,10 +564,66 @@ fn emit_text(
     }
 
     println!("├─ DECIDE ──────────────────────────────────────────");
-    for line in decide(shape, cycles, core, risk, dead) {
+    for line in decide(shape, project, cycles, core, risk, dead) {
         println!("│ • {}", line);
     }
     println!("╰──────────────────────────────────────────────────");
+}
+
+/// The half of orientation that is not in the AST: which ecosystems this repo declares,
+/// and the commands they define. An agent that knows what the code IS and cannot build
+/// it has learned half of nothing.
+fn emit_project(p: &crate::project::Project) {
+    if p.is_empty() {
+        println!("│ PROJECT  no manifest, CI or README at the root — a bare source tree");
+        return;
+    }
+    if !p.chains.is_empty() {
+        let names: Vec<String> = p.chains.iter().map(|c| format!("{} ({})", c.name, c.manifest)).collect();
+        let (listed, more) = cap(&names, 4);
+        println!("│ PROJECT  {}{}", listed.join(" · "), tail(more));
+    }
+    // The first toolchain that defines each verb wins: a repo with both a Makefile and
+    // Cargo.toml is built the way its own manifest says, not the way its language does.
+    let pick = |f: fn(&crate::project::Toolchain) -> Option<String>| -> Option<String> {
+        p.chains.iter().find_map(f)
+    };
+    let mut line: Vec<String> = Vec::new();
+    if let Some(b) = pick(|c| c.build.clone()) {
+        line.push(format!("build: {}", b));
+    }
+    if let Some(t) = pick(|c| c.test.clone()) {
+        line.push(format!("test: {}", t));
+    }
+    if let Some(r) = pick(|c| c.run.clone()) {
+        line.push(format!("run: {}", r));
+    }
+    if !line.is_empty() {
+        println!("│          {}", line.join(" · "));
+    }
+    if !p.scripts.is_empty() {
+        let (listed, more) = cap(&p.scripts, 6);
+        println!("│ SCRIPTS  {}{}", listed.join(" · "), tail(more));
+    }
+    let mut aux: Vec<String> = Vec::new();
+    if p.ci.is_empty() {
+        aux.push("CI: none".to_string());
+    } else {
+        let (listed, more) = cap(&p.ci, 3);
+        aux.push(format!("CI: {}{}", listed.join(", "), tail(more)));
+    }
+    if !p.docs.is_empty() {
+        let (listed, more) = cap(&p.docs, 4);
+        aux.push(format!("docs: {}{}", listed.join(", "), tail(more)));
+    }
+    if let Some(l) = &p.license {
+        aux.push(format!("license: {}", l));
+    }
+    if !p.containers.is_empty() {
+        let (listed, more) = cap(&p.containers, 2);
+        aux.push(format!("env: {}{}", listed.join(", "), tail(more)));
+    }
+    println!("│          {}", aux.join(" · "));
 }
 
 fn tail(more: usize) -> String {
@@ -586,8 +646,20 @@ fn entry_counts(g: &Graph) -> (usize, usize, usize, usize) {
 
 /// Fact → action, the same contract as magnus's DECIDE block: every line names a fact
 /// the board just showed and the next command to run on it. No advice without evidence.
-fn decide(shape: &Shape, cycles: &[String], core: &[Ranked], risk: &[Heavy], dead: &[(String, String, usize)]) -> Vec<String> {
+fn decide(
+    shape: &Shape,
+    project: &crate::project::Project,
+    cycles: &[String],
+    core: &[Ranked],
+    risk: &[Heavy],
+    dead: &[(String, String, usize)],
+) -> Vec<String> {
     let mut out = Vec::new();
+    if let Some(t) = project.chains.iter().find_map(|c| c.test.clone()) {
+        out.push(format!("verify anything you change with `{}` — that is what this repo declares as its test command.", t));
+    } else if !project.chains.is_empty() {
+        out.push("no test command is declared by any manifest here — find out what green means before you change anything.".to_string());
+    }
     if let Some((name, _, lines, reach)) = risk.first() {
         out.push(format!(
             "start at {} — {} lines, {} functions reach it, NO covering test. Read it with `zest pith show {}`, and write the test before touching it.",
@@ -623,6 +695,7 @@ fn decide(shape: &Shape, cycles: &[String], core: &[Ranked], risk: &[Heavy], dea
 fn emit_json(
     g: &Graph,
     shape: &Shape,
+    project: &crate::project::Project,
     modules: &[ModuleEdge],
     hidden_edges: usize,
     cycles: &[String],
@@ -658,11 +731,33 @@ fn emit_json(
             .collect::<Vec<_>>()
             .join(",")
     };
+    let chains: Vec<String> = project
+        .chains
+        .iter()
+        .map(|c| {
+            let o = |v: &Option<String>| v.as_ref().map(|x| j(x)).unwrap_or_else(|| "null".to_string());
+            format!(
+                r#"{{"name":{},"manifest":{},"build":{},"test":{},"run":{}}}"#,
+                j(c.name), j(&c.manifest), o(&c.build), o(&c.test), o(&c.run)
+            )
+        })
+        .collect();
+    let strs = |v: &[String]| v.iter().map(|x| j(x)).collect::<Vec<_>>().join(",");
+    let project_json = format!(
+        r#"{{"toolchains":[{}],"scripts":[{}],"ci":[{}],"docs":[{}],"license":{},"env":[{}]}}"#,
+        chains.join(","),
+        strs(&project.scripts),
+        strs(&project.ci),
+        strs(&project.docs),
+        project.license.as_ref().map(|l| j(l)).unwrap_or_else(|| "null".to_string()),
+        strs(&project.containers),
+    );
     println!(
-        r#"{{"files":{},"lines":{},"langs":[{}],"modules":[{}],"module_edges":[{}],"cycles":[{}],"hidden_edges":{},"entry_points":{},"exported":{},"tests":{},"callbacks":{},"core":[{}],"heavy":[{}],"churn":[{}],"risk":[{}],"dead":{}}}"#,
+        r#"{{"files":{},"lines":{},"langs":[{}],"project":{},"modules":[{}],"module_edges":[{}],"cycles":[{}],"hidden_edges":{},"entry_points":{},"exported":{},"tests":{},"callbacks":{},"core":[{}],"heavy":[{}],"churn":[{}],"risk":[{}],"dead":{}}}"#,
         shape.files,
         shape.lines,
         shape.langs.iter().map(|l| j(l)).collect::<Vec<_>>().join(","),
+        project_json,
         mods.join(","),
         edges.join(","),
         cycles.iter().map(|c| j(c)).collect::<Vec<_>>().join(","),

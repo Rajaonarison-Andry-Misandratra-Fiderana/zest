@@ -34,6 +34,7 @@ pub mod check;
 pub mod cli;
 pub mod doc;
 pub mod map;
+pub mod project;
 
 /// Repo-relative top-level component of a path — the "module" grove groups by.
 /// `pith/src/query.rs` → `pith`. A file at the root is its own module.
