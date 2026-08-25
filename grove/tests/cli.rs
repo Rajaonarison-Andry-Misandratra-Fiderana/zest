@@ -474,3 +474,36 @@ fn stale_outside_a_repo_is_a_usage_error_not_a_finding() {
     let out = run(&d, &["stale", "ok.md"]);
     assert_eq!(out.status.code(), Some(2), "staleness needs git dates");
 }
+
+// ── doc for a MODULE ────────────────────────────────────────────────────────
+
+#[test]
+fn doc_on_a_directory_describes_the_module_not_a_symbol() {
+    let d = workdir("moddoc");
+    let out = run(&d, &["doc", "core/"]);
+    assert!(out.status.success(), "module doc exited {:?}", out.status);
+    let s = stdout(&out);
+    assert!(s.contains("GROVE DOC · core/"), "not the module dossier:\n{}", s);
+    assert!(s.contains("USED BY") && s.contains("app"), "inbound edge missing:\n{}", s);
+    assert!(s.contains("BUSIEST") && s.contains("hot_path"), "busiest symbol missing:\n{}", s);
+    assert!(s.contains("RISK") && s.contains("hot_path"), "the untested long function is the risk:\n{}", s);
+    assert!(s.contains("WRITE IT"), "no writing hints:\n{}", s);
+}
+
+#[test]
+fn doc_on_a_directory_emits_json_and_rejects_an_unknown_path() {
+    let d = workdir("moddoc_json");
+    let s = stdout(&run(&d, &["doc", "core/", "--json"]));
+    assert!(s.contains("\"module\":\"core\""), "module key missing:\n{}", s);
+    assert!(s.contains("\"used_by\":"), "edges missing from JSON:\n{}", s);
+
+    let out = run(&d, &["doc", "nowhere/"]);
+    assert_eq!(out.status.code(), Some(1), "an unknown path must exit 1");
+}
+
+#[test]
+fn doc_still_treats_a_plain_name_as_a_symbol() {
+    let d = workdir("moddoc_sym");
+    let s = stdout(&run(&d, &["doc", "hot_path"]));
+    assert!(s.contains("GROVE DOC · hot_path"), "a symbol name must stay a symbol:\n{}", s);
+}

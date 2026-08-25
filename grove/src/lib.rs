@@ -18,6 +18,10 @@
 //! parameters, the state it writes and reads, its callees, real call sites verbatim as
 //! usage examples, the tests that cover it, and the commit that last changed it.
 //!
+//! `doc <path/>` — the same dossier for a whole MODULE: what it exposes, what it leans
+//! on, who leans on it, its busiest and riskiest parts, and which documents already
+//! describe it.
+//!
 //! `api` — the public surface, ranked by how much of the tree reaches it and by whether
 //! it carries a doc block: what to document, in the order worth documenting it.
 //!
@@ -42,6 +46,7 @@ pub mod check;
 pub mod cli;
 pub mod doc;
 pub mod map;
+pub mod moddoc;
 pub mod project;
 pub mod stale;
 

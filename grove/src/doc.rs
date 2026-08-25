@@ -23,6 +23,12 @@ type Files = Vec<(String, String, pith::lang::Lang)>;
 const USAGE_SITES: usize = 5;
 
 pub fn run(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
+    // A directory (or a path prefix that matches files) asks the same question one
+    // altitude up — what is this module FOR — and that dossier is a different set of
+    // facts, so it has its own emitter.
+    if crate::moddoc::looks_like_path(sym, pairs) {
+        return crate::moddoc::run(pairs, sym, opts);
+    }
     let docs = query::symbol_doc(pairs, sym);
     let g = query::build_graph(pairs);
 

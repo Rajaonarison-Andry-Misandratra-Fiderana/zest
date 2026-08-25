@@ -61,9 +61,10 @@ zest guide               # the full cheat-sheet, built into the binary
 
 ### The documentation loop
 
-`map` to orient · `api` to see what is exposed and undocumented · `doc <symbol>` to
-gather the facts for one · write the prose yourself · `check` to prove it · `stale` to
-find, later, which document the code has since moved past. Every step is derived from the
+`map` to orient · `api` to see what is exposed and undocumented · `doc <symbol>` or
+`doc <directory/>` to gather the facts for one symbol or a whole module · write the prose
+yourself · `check` to prove it · `stale` to find, later, which document the code has
+since moved past. Every step is derived from the
 AST and git, and every step exits with a code, so any of them can be a CI gate.
 
 ```

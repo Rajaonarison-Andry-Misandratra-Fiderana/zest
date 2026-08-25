@@ -8,7 +8,8 @@ const HELP: &str = r#"grove — the whole-repo tool: orient, document, prove the
 
 USAGE
     grove map                    what IS this codebase — one ranked board
-    grove doc   <symbol>         every fact needed to document one symbol
+    grove doc   <symbol|path/>   every fact needed to document one symbol — or a
+                                 whole module, when given a directory
     grove api   [path|name]      the public surface, ranked — what to document first
     grove stale [file.md …]      which docs the code moved on from (git dates, exit 0)
     grove check [file.md …]      do the docs still match the code? exit 1 = they lie
