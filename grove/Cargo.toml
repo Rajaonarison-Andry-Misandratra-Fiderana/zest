@@ -11,5 +11,6 @@ name = "grove"
 path = "src/main.rs"
 
 [dependencies]
+rayon = "1"
 pith = { path = "../pith" }
 peel = { path = "../peel" }

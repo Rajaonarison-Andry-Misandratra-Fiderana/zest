@@ -73,6 +73,8 @@ zest grove map --json             # same, machine-readable
 zest grove map --budget 3         # fewer rows per section
 zest grove doc <symbol>           # every fact needed to document it (no prose generated)
 zest grove check <file.md> …      # prove the docs against the code — exit 1 = they lie
+zest grove check --history …      # missing names: deleted (which commit?) vs never true
+zest grove check --strict …       # also list names that exist but define nothing
 zest grove check                  # every markdown file git tracks
 zest grove check --api            # also: exported symbols with no doc block
 ```

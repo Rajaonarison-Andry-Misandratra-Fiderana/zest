@@ -99,6 +99,15 @@ pub fn log_range(file: &str, start: usize, end: usize, limit: usize) -> Vec<Comm
         .unwrap_or_default()
 }
 
+/// The most recent commit whose diff mentions `needle` (`git log -S`), or None if the
+/// string has never been in this history. Answers the one question that separates a
+/// stale document from an invented one: was this ever true?
+pub fn last_commit_mentioning(needle: &str) -> Option<Commit> {
+    let pick = format!("-S{}", needle);
+    let out = run(&["log", "-s", "--max-count=1", &pick, FMT, "--date=short"])?;
+    Commit::parse(out.lines().next()?)
+}
+
 /// Commits touching a path (the fallback when the file has no line-precise history:
 /// it was renamed, or the definition moved).
 pub fn log_path(path: &str, limit: usize, since: Option<&str>) -> Vec<Commit> {

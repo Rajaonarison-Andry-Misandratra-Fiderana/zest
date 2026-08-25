@@ -218,3 +218,102 @@ fn usage_errors_exit_2() {
     assert_eq!(run(&d, &["nonsense"]).status.code(), Some(2), "unknown verb must exit 2");
     assert_eq!(run(&d, &["--help"]).status.code(), Some(0), "--help must exit 0");
 }
+
+// ── check: precision (the tiers that keep a real repo's docs usable) ─────────
+
+/// A fixture that exercises every reason a backticked token is NOT a lie.
+const DOC_TIERS: &str = r#"# Tiers
+
+A config key lives in the .conf, not in the code: `render_scale_factor`.
+A build target is named in the build file, not defined anywhere: `engine_lib`.
+A family shorthand names no symbol on its own: `_helper`.
+A real symbol: `hot_path`. An invented one: `wholly_invented_name`.
+"#;
+
+const DOC_LINKS: &str = r#"# Links
+
+[good](core/engine.c) and [bad](core/gone.c).
+[anchor ok](#links) and [anchor bad](#nowhere).
+[external](https://example.com/whatever) is never checked.
+A backticked path that exists: `core/engine.c`. One that does not: `core/gone.c`.
+Shell shorthand is not a path: `core/{engine,other}.c`.
+An unanchored include is not ours to judge: `sys/socket.h`.
+A range citation that resolves: `core/engine.c:3-6`.
+"#;
+
+const DOC_JOURNAL: &str = r#"# Journal
+
+We deleted `removed_long_ago` in the big cleanup, and `also_deleted` with it.
+The link, though, still has to work: [engine](core/engine.c).
+"#;
+
+const DOC_OPTOUT: &str = r#"<!-- grove-check: off -->
+# Someone else's API
+
+`their_function` and `another_theirs` belong to a different project.
+"#;
+
+fn tierdir(tag: &str) -> PathBuf {
+    let d = workdir(tag);
+    fs::write(d.join("engine.conf"), "render_scale_factor = 2\n").unwrap();
+    fs::write(d.join("Makefile"), "engine_lib:\n\tcc -c core/engine.c\n").unwrap();
+    fs::write(d.join("tiers.md"), DOC_TIERS).unwrap();
+    fs::write(d.join("links.md"), DOC_LINKS).unwrap();
+    fs::write(d.join("journal.md"), DOC_JOURNAL).unwrap();
+    fs::write(d.join("vendor.md"), DOC_OPTOUT).unwrap();
+    d
+}
+
+#[test]
+fn check_does_not_report_things_that_exist_outside_the_ast() {
+    let d = tierdir("tiers");
+    let out = run(&d, &["check", "tiers.md"]);
+    let s = stdout(&out);
+    assert!(!s.contains("render_scale_factor"), "config key reported as a missing symbol:\n{}", s);
+    assert!(!s.contains("engine_lib"), "build target reported as a missing symbol:\n{}", s);
+    assert!(!s.contains("`_helper`") && !s.contains("  _helper"), "underscore fragment reported:\n{}", s);
+    assert!(s.contains("wholly_invented_name"), "the one real lie was not reported:\n{}", s);
+    assert_eq!(out.status.code(), Some(1), "a finding must exit 1");
+}
+
+#[test]
+fn check_strict_reports_the_non_symbols_it_otherwise_tolerates() {
+    let d = tierdir("tiers_strict");
+    let s = stdout(&run(&d, &["check", "--strict", "tiers.md"]));
+    assert!(s.contains("render_scale_factor"), "--strict must surface the config key:\n{}", s);
+    assert!(s.contains("not-a-symbol"), "--strict finding needs its own kind:\n{}", s);
+}
+
+#[test]
+fn check_resolves_links_paths_and_anchors() {
+    let d = tierdir("links");
+    let s = stdout(&run(&d, &["check", "links.md"]));
+    assert!(s.contains("core/gone.c"), "dead link not reported:\n{}", s);
+    assert!(s.contains("dead-anchor") && s.contains("#nowhere"), "dead anchor not reported:\n{}", s);
+    assert!(!s.contains("example.com"), "external URL was checked:\n{}", s);
+    assert!(!s.contains("{engine,other}"), "brace shorthand treated as a path:\n{}", s);
+    assert!(!s.contains("sys/socket.h"), "unanchored include treated as a repo path:\n{}", s);
+    assert!(!s.contains("engine.c:3-6"), "a resolvable range citation was reported:\n{}", s);
+}
+
+#[test]
+fn check_lets_a_journal_name_what_it_deleted_but_still_checks_its_links() {
+    let d = tierdir("journal");
+    let s = stdout(&run(&d, &["check", "journal.md"]));
+    assert!(!s.contains("removed_long_ago"), "a journal may name deleted code:\n{}", s);
+    assert!(!s.contains("also_deleted"), "a journal may name deleted code:\n{}", s);
+    // and the link in the same file is still verified
+    let d2 = tierdir("journal_link");
+    fs::write(d2.join("journal.md"), "# J\n\n[gone](core/gone.c)\n").unwrap();
+    let s2 = stdout(&run(&d2, &["check", "journal.md"]));
+    assert!(s2.contains("core/gone.c"), "journal links must still be checked:\n{}", s2);
+}
+
+#[test]
+fn check_honours_the_in_file_opt_out() {
+    let d = tierdir("optout");
+    let out = run(&d, &["check", "vendor.md"]);
+    let s = stdout(&out);
+    assert!(!s.contains("their_function"), "opt-out marker ignored:\n{}", s);
+    assert_eq!(out.status.code(), Some(0), "an opted-out file must not fail the run");
+}

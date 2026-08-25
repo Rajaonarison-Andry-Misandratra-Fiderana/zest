@@ -42,6 +42,21 @@ pub fn collect(root: &std::path::Path, opts: &Opts) -> Vec<PathBuf> {
     out
 }
 
+/// Every non-ignored file under `root`, whatever its type — the walk grove needs for
+/// evidence that a name exists at all (config, build files, scripts), which the
+/// source-only walk above deliberately excludes. Honours .gitignore exactly the same
+/// way, so a vendored blob or a build directory is never harvested.
+pub fn collect_any(root: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for dent in WalkBuilder::new(root).hidden(false).build().flatten() {
+        let p = dent.path();
+        if p.is_file() {
+            out.push(p.to_path_buf());
+        }
+    }
+    out
+}
+
 /// Files above this size are skipped: hand-written source is rarely this big, but
 /// generated/vendored headers (vmlinux.h, BPF skeletons, vulkan_core.h) are — and a
 /// multi-MB file blows tree-sitter parse time while never being a meaningful query

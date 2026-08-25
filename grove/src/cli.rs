@@ -32,6 +32,10 @@ OPTIONS
     --path <substr>  restrict the scan to paths containing this substring
     --since <rev>    only consider files changed since this git ref
     --api            check: also report exported symbols with no doc block
+    --strict         check: also report backticked names that exist in the repo but
+                     have no definition (config keys, build targets, flags)
+    --history        check: ask git whether each missing name USED to exist — stale
+                     prose (with the commit that removed it) vs never true
     -h, --help       this text
 
 EXIT CODES
@@ -56,6 +60,8 @@ pub fn run(args: &[String]) -> i32 {
 
     let mut opts = Opts::default();
     let mut api = false;
+    let mut strict = false;
+    let mut history = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -63,6 +69,8 @@ pub fn run(args: &[String]) -> i32 {
         match a {
             "--json" => opts.json = true,
             "--api" => api = true,
+            "--strict" => strict = true,
+            "--history" => history = true,
             "--budget" => {
                 i += 1;
                 opts.budget = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(opts.budget);
@@ -106,7 +114,7 @@ pub fn run(args: &[String]) -> i32 {
                 2
             }
         },
-        "check" | "verify" | "lint" => crate::check::run(&pairs, rest, &opts, api),
+        "check" | "verify" | "lint" => crate::check::run(&pairs, rest, &opts, api, strict, history),
         other => {
             eprintln!("grove: unknown command '{}' (map | doc | check)", other);
             2

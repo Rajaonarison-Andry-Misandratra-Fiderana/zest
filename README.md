@@ -67,14 +67,34 @@ that says what to do first, and no amount of grepping assembles it.
 
 **Make documentation testable.** Prose about code rots silently: a symbol gets renamed
 and every file that named it is now lying, forever. No compiler reads your README.
-`zest grove check README.md` verifies every backticked symbol and every `path:line`
-citation against the AST, and **exits 1 when the docs lie** — so docs can be checked in
-CI next to the tests.
+`zest grove check README.md` verifies every backticked symbol, every `path:line`
+citation, every relative link and every `#anchor` against the tree, and **exits 1 when
+the docs lie** — so docs can be checked in CI next to the tests.
 
 ```
 $ zest grove check README.md
 REFUTED  README.md:75  [no-such-symbol]  build_grph
          → no definition found — did you mean build_graph?
+```
+
+It is tuned so the findings are worth reading. A name with no definition but a real
+occurrence elsewhere in the repo — a config key, a build target, a CLI flag — is not a
+lie and is not reported (`--strict` lists them anyway). Neither is an underscore
+shorthand for a family of names, a fenced code block, a shell brace expansion, or a path
+whose first segment is not a directory of this repo. A journal or CHANGELOG may name the
+code it deleted; its links are still checked. A file can opt out entirely with
+`<!-- grove-check: off -->`.
+
+And with `--history`, a missing name is looked up in git: prose that names deleted code
+is told which commit removed it, which is a different problem from prose that was never
+true.
+
+```
+$ zest grove check --history docs/design.md
+REFUTED  docs/design.md:173  [gone]  src/bar/bar.h
+         → it existed — last seen around 65b6085 2026-07-22 "refactor(config): purge dead
+           bar/dock config (native chrome removed)" (5 weeks ago). The code moved on; the
+           prose did not.
 ```
 
 ## Benchmarks (real, reproducible — grep still wins raw speed)
