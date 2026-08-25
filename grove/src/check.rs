@@ -691,7 +691,23 @@ fn bad_repo_path(token: &str, from: &str) -> Option<String> {
     if head.is_empty() || !std::path::Path::new(head).is_dir() {
         return None;
     }
+    // A path git is told to IGNORE is generated — a build output, or a file the
+    // project's own installer writes. Documenting it is correct, and its absence from a
+    // fresh checkout is expected rather than a lie.
+    if is_git_ignored(rel) {
+        return None;
+    }
     Some(format!("no such file or directory in this repo: {}", clean))
+}
+
+/// Would git ignore this path? `check-ignore` answers for paths that do not exist, which
+/// is exactly the case here, and it costs one process per candidate — of which a document
+/// has a handful.
+fn is_git_ignored(path: &str) -> bool {
+    if !peel::git::in_repo() {
+        return false;
+    }
+    peel::git::run_status(&["check-ignore", "-q", path]).0
 }
 
 /// A document whose whole job is to describe the PAST — a journal, a changelog, a

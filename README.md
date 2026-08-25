@@ -252,8 +252,8 @@ cd your-project && zest install
    structural question.
 2. Wires a fenced pointer block into **every agent-instruction file it finds** —
    `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.clinerules`,
-   `.windsurfrules`, `.github/copilot-instructions.md` (creating `AGENTS.md` if none
-   exist). Re-run it any time to refresh the text in place.
+   `.windsurfrules`, and `copilot-instructions.md` under `.github/` (creating
+   `AGENTS.md` if none exist). Re-run it any time to refresh the text in place.
 
 So whichever assistant opens the repo — Claude, Cursor, Copilot, Gemini, Cline,
 Windsurf — it is told, in its own instruction file, to use zest before grep/find/read.
