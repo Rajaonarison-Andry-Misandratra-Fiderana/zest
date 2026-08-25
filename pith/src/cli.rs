@@ -16,7 +16,8 @@ const HELP: &str = r#"pith — AST-aware code search for agents (indexless)
 LANGUAGES
     C (.c .h), C++ (.cc .cpp .cxx .hpp .hh …), Rust (.rs),
     JavaScript (.js .jsx .mjs .cjs), TypeScript (.ts .tsx .mts),
-    PHP (.php .phtml). Language picked per file.
+    PHP (.php .phtml), Python (.py .pyi), Go (.go), Java (.java),
+    Ruby (.rb .rake .gemspec), C# (.cs). Language picked per file.
 
 USAGE
     pith <command> <name> [options]

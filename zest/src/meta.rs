@@ -10,7 +10,7 @@ pub const ZEST_MD: &str = r#"# Using zest in this project — MANDATORY
 **zest is installed here and is the REQUIRED first tool for every structural code
 question.** One binary, five tools, deterministic: exact AST + git, **no LLM, no index,
 no network**, sub-second, real exit codes. Languages: C, C++, Rust, JavaScript,
-TypeScript/TSX, PHP.
+TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#.
 
 ## Hard rule (not optional)
 
@@ -124,7 +124,7 @@ fn pointer_block() -> String {
     format!(
         "{}\n\
 ## 🔴 Code navigation — zest is MANDATORY in this repo\n\
-This project ships [zest.md](zest.md). **Before any grep/find/Read on a structural code question, use `zest`.** It is the required first tool, not an option — deterministic AST + git, no LLM, no index, real exit codes (C, C++, Rust, JS, TS/TSX, PHP). Reaching for grep/find/Read first on a structural question is a defect here.\n\
+This project ships [zest.md](zest.md). **Before any grep/find/Read on a structural code question, use `zest`.** It is the required first tool, not an option — deterministic AST + git, no LLM, no index, real exit codes (C, C++, Rust, JS, TS/TSX, PHP, Python, Go, Java, Ruby, C#). Reaching for grep/find/Read first on a structural question is a defect here.\n\
 \n\
 | Question | Command |\n\
 |---|---|\n\

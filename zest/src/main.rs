@@ -38,7 +38,7 @@ TOOLS
                               proves the prose (exit 1 = the docs lie).
     magnus <symbol>           decision board — one mind-map (pith + rind) + DECIDE
                               hints. Read the board, decide, act.
-    pith   <cmd> <name>       locate · extract · prove · edit (C, C++, Rust, JS/TS/TSX, PHP)
+    pith   <cmd> <name>       locate · extract · prove · edit (12 languages, `zest pith -h`)
                               brief · writes · calls · callers · dispatch · show ·
                               path · impact · verify · apply · history · grep · …
     rind   why <service>      runtime state (systemd / /proc) in one deterministic line

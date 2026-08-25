@@ -7,7 +7,7 @@
 **A tool not made for humans.** 🤖
 *Your AI reads code so you don't have to.*
 
-`C · C++ · Rust · JavaScript · TypeScript/TSX · PHP`
+`C · C++ · Rust · JavaScript · TypeScript/TSX · PHP · Python · Go · Java · Ruby · C#`
 
 </div>
 
@@ -236,4 +236,4 @@ Exit codes are the whole point — trust them everywhere:
 
 ## Languages
 
-`C` · `C++` · `Rust` · `JavaScript` · `TypeScript / TSX` · `PHP`
+`C` · `C++` · `Rust` · `JavaScript` · `TypeScript / TSX` · `PHP` · `Python` · `Go` · `Java` · `Ruby` · `C#`

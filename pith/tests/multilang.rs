@@ -265,3 +265,256 @@ fn cpp_graph_main_to_helper() {
     // main → scale (s.scale) → helper.
     assert!(g.path("main", "helper").is_some(), "main → scale → helper");
 }
+
+// ── Python ─────────────────────────────────────────────────────────────────
+
+const PY: &str = r#"
+CONFIG = "/etc/x"
+
+class Widget:
+    """A widget."""
+    label = "w"
+    def render(self, depth):
+        """Draw it."""
+        total = 0
+        total += depth
+        return draw(total)
+
+def build(count):
+    w = Widget()
+    return w.render(count)
+
+def _helper():
+    return build(1)
+"#;
+
+#[test]
+fn py_defs_class_function_and_method() {
+    assert!(!find(Lang::Py, "a.py", PY, Cmd::Defs("Widget".into())).is_empty(), "class");
+    assert!(!find(Lang::Py, "a.py", PY, Cmd::Defs("build".into())).is_empty(), "function");
+    assert!(!find(Lang::Py, "a.py", PY, Cmd::Defs("render".into())).is_empty(), "method");
+}
+
+#[test]
+fn py_callers_resolve_through_attribute_calls() {
+    let c = find(Lang::Py, "a.py", PY, Cmd::Callers("render".into()));
+    assert!(c.iter().any(|h| h.extra.as_deref() == Some("in build()")), "w.render() attributed to build");
+    let b = find(Lang::Py, "a.py", PY, Cmd::Callers("build".into()));
+    assert!(b.iter().any(|h| h.extra.as_deref() == Some("in _helper()")));
+}
+
+#[test]
+fn py_writes_plain_and_augmented() {
+    let w = find(Lang::Py, "a.py", PY, Cmd::Writes("total".into()));
+    assert_eq!(lines(&w).len(), 2, "assignment + augmented assignment: {:?}", lines(&w));
+}
+
+#[test]
+fn py_members_are_the_class_body() {
+    let m = find(Lang::Py, "a.py", PY, Cmd::Members("Widget".into()));
+    assert!(!m.is_empty(), "class body members");
+}
+
+#[test]
+fn py_docstring_is_the_doc_block() {
+    let docs = pith::query::symbol_doc(&[("a.py".into(), PY.into(), Lang::Py)], "render");
+    let d = docs.first().expect("render documented");
+    assert_eq!(d.doc.as_deref(), Some("Draw it."), "PEP 257 docstring, not a comment above");
+    assert!(d.params.contains(&"depth".to_string()), "params: {:?}", d.params);
+}
+
+// ── Go ─────────────────────────────────────────────────────────────────────
+
+const GO: &str = r#"
+package main
+
+type Server struct {
+	Addr string
+	port int
+}
+
+// Serve starts the loop.
+func (s *Server) Serve(n int) error {
+	x := 0
+	x = n
+	return handle(x)
+}
+
+func handle(v int) error { return nil }
+
+func main() {
+	s := &Server{Addr: ":80"}
+	_ = s.Serve(3)
+}
+"#;
+
+#[test]
+fn go_defs_func_method_and_type() {
+    assert!(!find(Lang::Go, "a.go", GO, Cmd::Defs("handle".into())).is_empty(), "func");
+    assert!(!find(Lang::Go, "a.go", GO, Cmd::Defs("Serve".into())).is_empty(), "method");
+    assert!(!find(Lang::Go, "a.go", GO, Cmd::Defs("Server".into())).is_empty(), "type");
+}
+
+#[test]
+fn go_callers_through_selector_and_plain_call() {
+    let c = find(Lang::Go, "a.go", GO, Cmd::Callers("handle".into()));
+    assert!(c.iter().any(|h| h.extra.as_deref() == Some("in Serve()")));
+    let s = find(Lang::Go, "a.go", GO, Cmd::Callers("Serve".into()));
+    assert!(s.iter().any(|h| h.extra.as_deref() == Some("in main()")), "s.Serve() → main");
+}
+
+#[test]
+fn go_writes_short_declaration_and_assignment() {
+    let w = find(Lang::Go, "a.go", GO, Cmd::Writes("x".into()));
+    assert_eq!(lines(&w).len(), 2, "`x :=` and `x =`: {:?}", lines(&w));
+}
+
+#[test]
+fn go_exported_is_decided_by_the_capital() {
+    let g = build_graph(&[("a.go".into(), GO.into(), Lang::Go)]);
+    let ex = g.exported_names();
+    assert!(ex.contains(&"Serve"), "capitalised method is exported: {:?}", ex);
+    assert!(!ex.contains(&"handle"), "lower-case func is package-private: {:?}", ex);
+}
+
+#[test]
+fn go_members_are_struct_fields() {
+    let m = find(Lang::Go, "a.go", GO, Cmd::Members("Server".into()));
+    assert_eq!(m.len(), 2, "Addr + port: {:?}", lines(&m));
+}
+
+// ── Java ───────────────────────────────────────────────────────────────────
+
+const JAVA: &str = r#"
+package demo;
+
+/** Greeter says hello. */
+public class Greeter {
+    private String name;
+    public static final int MAX = 3;
+
+    public Greeter(String n) { this.name = n; }
+
+    /** Say hello. */
+    public String greet(int times) {
+        int i = 0;
+        i = times;
+        return render(i);
+    }
+
+    private String render(int n) { return name + n; }
+}
+"#;
+
+#[test]
+fn java_defs_class_method_constructor() {
+    assert!(!find(Lang::Java, "a.java", JAVA, Cmd::Defs("Greeter".into())).is_empty(), "class");
+    assert!(!find(Lang::Java, "a.java", JAVA, Cmd::Defs("greet".into())).is_empty(), "method");
+}
+
+#[test]
+fn java_callers_through_method_invocation() {
+    let c = find(Lang::Java, "a.java", JAVA, Cmd::Callers("render".into()));
+    assert!(c.iter().any(|h| h.extra.as_deref() == Some("in greet()")), "{:?}", c.iter().map(|h| h.extra.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn java_members_and_visibility() {
+    let m = find(Lang::Java, "a.java", JAVA, Cmd::Members("Greeter".into()));
+    assert!(m.len() >= 4, "fields + ctor + methods: {:?}", lines(&m));
+    let g = build_graph(&[("a.java".into(), JAVA.into(), Lang::Java)]);
+    let ex = g.exported_names();
+    assert!(ex.contains(&"greet"), "public method exported: {:?}", ex);
+    assert!(!ex.contains(&"render"), "private method not exported: {:?}", ex);
+}
+
+#[test]
+fn java_doc_block_survives_the_annotation_free_javadoc() {
+    let docs = pith::query::symbol_doc(&[("a.java".into(), JAVA.into(), Lang::Java)], "greet");
+    assert_eq!(docs.first().and_then(|d| d.doc.clone()).as_deref(), Some("Say hello."));
+}
+
+// ── Ruby ───────────────────────────────────────────────────────────────────
+
+const RUBY: &str = r##"
+module Greetings
+  DEFAULT = "hi"
+
+  class Greeter
+    # Say hello.
+    def greet(name)
+      msg = DEFAULT
+      render(msg, name)
+    end
+
+    def render(msg, name)
+      "#{msg} #{name}"
+    end
+  end
+end
+"##;
+
+#[test]
+fn ruby_defs_method_class_module() {
+    assert!(!find(Lang::Ruby, "a.rb", RUBY, Cmd::Defs("greet".into())).is_empty(), "method");
+    assert!(!find(Lang::Ruby, "a.rb", RUBY, Cmd::Defs("Greeter".into())).is_empty(), "class");
+    assert!(!find(Lang::Ruby, "a.rb", RUBY, Cmd::Defs("Greetings".into())).is_empty(), "module");
+}
+
+#[test]
+fn ruby_callers_without_parentheses_still_resolve() {
+    let c = find(Lang::Ruby, "a.rb", RUBY, Cmd::Callers("render".into()));
+    assert!(c.iter().any(|h| h.extra.as_deref() == Some("in greet()")), "{:?}", c.iter().map(|h| h.extra.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn ruby_writes_local_assignment() {
+    let w = find(Lang::Ruby, "a.rb", RUBY, Cmd::Writes("msg".into()));
+    assert_eq!(lines(&w).len(), 1, "{:?}", lines(&w));
+}
+
+// ── C# ─────────────────────────────────────────────────────────────────────
+
+const CS: &str = r#"
+namespace Demo;
+
+public class Counter
+{
+    public int Value { get; set; }
+    private int step;
+
+    /// <summary>Bump it.</summary>
+    public int Bump(int by)
+    {
+        int x = 0;
+        x = by;
+        return Apply(x);
+    }
+
+    private int Apply(int n) { Value += n; return Value; }
+}
+"#;
+
+#[test]
+fn cs_defs_class_method_property() {
+    assert!(!find(Lang::Cs, "a.cs", CS, Cmd::Defs("Counter".into())).is_empty(), "class");
+    assert!(!find(Lang::Cs, "a.cs", CS, Cmd::Defs("Bump".into())).is_empty(), "method");
+}
+
+#[test]
+fn cs_callers_and_writes() {
+    let c = find(Lang::Cs, "a.cs", CS, Cmd::Callers("Apply".into()));
+    assert!(c.iter().any(|h| h.extra.as_deref() == Some("in Bump()")));
+    let w = find(Lang::Cs, "a.cs", CS, Cmd::Writes("x".into()));
+    assert_eq!(lines(&w).len(), 2, "declarator + assignment: {:?}", lines(&w));
+}
+
+#[test]
+fn cs_members_include_properties_and_fields() {
+    let m = find(Lang::Cs, "a.cs", CS, Cmd::Members("Counter".into()));
+    assert!(m.len() >= 4, "{:?}", lines(&m));
+    let g = build_graph(&[("a.cs".into(), CS.into(), Lang::Cs)]);
+    let ex = g.exported_names();
+    assert!(ex.contains(&"Bump"), "public exported: {:?}", ex);
+    assert!(!ex.contains(&"Apply"), "private not exported: {:?}", ex);
+}

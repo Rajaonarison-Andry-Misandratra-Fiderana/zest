@@ -37,11 +37,11 @@ fn cache_path() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     cwd.hash(&mut h);
-    // v4: PHP string-literal contents now count as value_ids (string-name callbacks), so
-    // reachability/dead differ from v3 for PHP. Bump the name so a v3 cache — which was
-    // computed by the old extractor and is keyed only by file content — is ignored and
-    // rebuilt, rather than serving stale "dead" verdicts after the upgrade.
-    Some(dir.join(format!("graph4-{:016x}.cache", h.finish())))
+    // v5: five more languages (Python, Go, Java, Ruby, C#) now parse, so a repo that
+    // was "empty" to v4 has a graph in v5 and its cached emptiness is a lie. Same reason
+    // v4 existed for PHP: the cache is keyed by file content, not by extractor version,
+    // so the NAME is what invalidates it after an upgrade.
+    Some(dir.join(format!("graph5-{:016x}.cache", h.finish())))
 }
 
 /// Load the cache (empty on any error — never fails the caller).

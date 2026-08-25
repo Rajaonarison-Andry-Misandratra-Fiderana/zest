@@ -330,6 +330,12 @@ fn defs(q: &Query, lang: Lang, root: Node, src: &[u8], path: &str, name: &str, h
 /// consumer wants whole: a Rust `///` block is N separate `line_comment` siblings, so
 /// reading only the nearest one loses the entire description.
 pub fn doc_block(node: Node, src: &[u8]) -> Option<String> {
+    // Python (and any grammar that documents from the INSIDE) puts the doc in the
+    // body's first statement, not in comments above the definition. Looking only at
+    // preceding siblings reported every documented Python function as undocumented.
+    if let Some(d) = inner_docstring(node, src) {
+        return Some(d);
+    }
     let mut parts: Vec<String> = Vec::new();
     let mut cur = node;
     while let Some(prev) = cur.prev_sibling() {
@@ -357,6 +363,40 @@ pub fn doc_block(node: Node, src: &[u8]) -> Option<String> {
         None
     } else {
         Some(cleaned)
+    }
+}
+
+/// A docstring written INSIDE the definition: the first statement of the body is a
+/// bare string literal. That is Python's whole doc convention (PEP 257), and the same
+/// shape covers a module docstring. Quotes and the common leading indentation are
+/// stripped so the text reads like any other doc block.
+fn inner_docstring(node: Node, src: &[u8]) -> Option<String> {
+    if !matches!(node.kind(), "function_definition" | "class_definition" | "module") {
+        return None;
+    }
+    let body = if node.kind() == "module" { node } else { node.child_by_field_name("body")? };
+    let first = body.named_child(0)?;
+    let expr = if first.kind() == "expression_statement" { first.named_child(0)? } else { return None };
+    if expr.kind() != "string" {
+        return None;
+    }
+    let raw = text(expr, src);
+    let inner = raw
+        .trim_start_matches('r')
+        .trim_start_matches('b')
+        .trim_start_matches("\"\"\"")
+        .trim_start_matches("'''")
+        .trim_end_matches("\"\"\"")
+        .trim_end_matches("'''")
+        .trim_matches('"')
+        .trim_matches('\'');
+    let cleaned: Vec<&str> = inner.lines().map(|l| l.trim_end()).collect();
+    let out = cleaned.join("\n");
+    let out = out.trim_matches('\n').to_string();
+    if out.trim().is_empty() {
+        None
+    } else {
+        Some(out)
     }
 }
 
@@ -1239,7 +1279,7 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
             };
             if let Some(decl) = cap(m, query, "decl") {
                 if let Some((_, name)) = base_ident(decl, bytes, lang) {
-                    if is_exported(fn_node, lang) {
+                    if is_exported(fn_node, lang, &name) {
                         exported.push(name.clone());
                     }
                     defs.push((name.clone(), decl.start_position().row + 1));
@@ -1301,7 +1341,7 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
 /// an `export class`. C/C++/PHP always return false: external linkage is their default,
 /// not a deliberate API marker, so `dead` stays useful for finding unused non-static
 /// functions in an application.
-fn is_exported(fn_node: Node, lang: Lang) -> bool {
+fn is_exported(fn_node: Node, lang: Lang, name: &str) -> bool {
     match lang {
         Lang::Rust => fn_node.children(&mut fn_node.walk()).any(|c| c.kind() == "visibility_modifier"),
         Lang::Js | Lang::Ts | Lang::Tsx => {
@@ -1315,7 +1355,40 @@ fn is_exported(fn_node: Node, lang: Lang) -> bool {
             false
         }
         Lang::C | Lang::Cpp | Lang::Php => false,
+        // Go says it in the name: an identifier starting with an upper-case letter is
+        // exported from its package, and nothing else is. It is the one language where
+        // this is a rule the compiler enforces, not a convention.
+        Lang::Go => name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false),
+        // Python has no visibility keyword; the leading underscore is the whole
+        // convention. Treating every public def as an API root keeps `dead` honest in a
+        // language where the call graph cannot see reflection, decorators or duck-typed
+        // dispatch — it reports only what is BOTH unreferenced and marked private.
+        Lang::Py => !name.starts_with('_'),
+        // Ruby is the same story with even more dynamism (send, method_missing,
+        // metaprogrammed accessors), so nothing is claimed dead on graph evidence alone.
+        Lang::Ruby => !name.starts_with('_'),
+        // Java / C# state visibility in a modifier list on the declaration itself.
+        Lang::Java | Lang::Cs => has_public_modifier(fn_node),
     }
+}
+
+/// Does this declaration carry a `public` (or, in C#, `protected`/`internal`) modifier?
+/// Both grammars hang the keywords off a `modifiers`/`modifier` child of the
+/// declaration, so one text scan of those children answers it.
+fn has_public_modifier(node: Node) -> bool {
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        if !matches!(child.kind(), "modifiers" | "modifier") {
+            continue;
+        }
+        let mut c2 = child.walk();
+        for kw in child.children(&mut c2) {
+            if matches!(kw.kind(), "public" | "protected" | "internal") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 impl Graph {

@@ -15,7 +15,7 @@ zest <symbol>              FIRST LOOK shortcut — identical to `zest magnus <sy
 zest grove  map            NEW REPO — what IS this codebase, one ranked board
 zest grove  doc <symbol>   the facts to document it · check proves what you wrote
 zest magnus <symbol>       FIRST LOOK — one decision board (facts + what to do)
-zest pith   <cmd> …        locate · extract · prove · edit  (C, C++, Rust, JS/TS/TSX, PHP)
+zest pith   <cmd> …        locate · extract · prove · edit  (12 languages, see below)
 zest rind   why <service>  runtime state (systemd / /proc) in one line
 zest peel   <cmd> <symbol> WHEN it broke — which commit, over git, at symbol level
 zest guide                 print this brief (baked into the binary — no file to fetch)

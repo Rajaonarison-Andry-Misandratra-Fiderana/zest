@@ -94,6 +94,11 @@ fn lang_name(l: pith::lang::Lang) -> &'static str {
         Ts => "TS",
         Tsx => "TSX",
         Php => "PHP",
+        Py => "Python",
+        Go => "Go",
+        Java => "Java",
+        Ruby => "Ruby",
+        Cs => "C#",
     }
 }
 
