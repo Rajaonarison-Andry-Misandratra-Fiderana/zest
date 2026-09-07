@@ -5,8 +5,9 @@
 facts into one mind-map, and derives **DECIDE hints**: rules that connect the facts to
 the next action. One read, then act — instead of chaining ten queries and re-deriving.
 
-Zero dependencies. Runs the `pith`/`rind` CLIs in parallel, so its wall time is the
-slowest single tool, not the sum.
+Zero external dependencies. pith is linked in as a library and the rind probe runs on
+its own thread, so there is no subprocess hop and the wall time is the slowest single
+probe, not the sum.
 
 ## Why
 

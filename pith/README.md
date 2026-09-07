@@ -9,14 +9,15 @@ pith is two things behind one binary:
   `apply` lands edits that can't drift and roll back on a failing check, `history`
   gives change context. No LLM in any of it; exact AST + git + compiler.
 
-Supports **C/C++, JavaScript, TypeScript (+ TSX), and PHP** — language picked per file,
-so a mixed repo just works.
+Supports **C, C++, Rust, JavaScript, TypeScript/TSX, PHP, Python, Go, Java, Ruby and C#** — language picked per file, so a mixed
+repo just works. It is one of the five tools behind the `zest` command; run
+`zest guide` for the whole loop and for where zest stops and `grep` starts.
 
 ```
 find (locate) → verify (prove) → apply (land) → compiler (validate) → history (context)
 ```
 
-`pith` answers narrow, structural questions about a C/C++ codebase and returns the
+`pith` answers narrow, structural questions about a codebase and returns the
 **minimum verifiable answer** — one verbatim `path:line` per hit, hard-capped — so an
 agent pays only for signal instead of reading and filtering a wall of source.
 

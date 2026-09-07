@@ -48,6 +48,10 @@ zest answers each of those with one command and an exit code you can act on.
 | **magnus** | The boss. Bundles the rest into one decision board for a symbol, and says what to do next. |
 | **grove** | The cartographer. Answers about the whole repo rather than one symbol, including whether the docs still match the code. |
 
+Each is strong at exactly one thing, and the split is the point: `grove` answers
+about the repo, `magnus` about a symbol, `pith` about a single fact, `peel`
+about time, `rind` about the running process.
+
 All of them run through one command:
 
 ```
@@ -64,6 +68,24 @@ zest guide               # the full cheat-sheet, built into the binary
 
 Exit codes carry the answer, so you can trust them in scripts and in CI:
 `0` found or healthy, `1` nothing or refuted or dead, `2` usage error.
+
+## Where it doesn't help
+
+zest is not a general search engine, and pretending otherwise is how a tool
+loses an assistant's trust. It parses eleven languages; it knows nothing about
+your shell scripts, YAML, Dockerfiles, SQL, logs or Markdown prose, and it can't
+find a file by name. For those, `grep`, `rg` and `find` are not a fallback —
+they're the right tool, and they're faster.
+
+Two limits inside its own domain are worth knowing before you trust an answer.
+The call graph resolves by *name*, so homonyms merge: ask about a repo-wide
+`run` and you get every namesake's callers in one set — `zest pith defs run`
+lists them, `--path` scopes the sweep. And `dead` is source-level, computed from
+entry points, exports, callbacks and tests; it is not `#ifdef`- or linker-aware.
+
+What's left is the part text search genuinely cannot do: reachability, callback
+wiring, blast radius with test coverage, mutation versus read, exact AST
+extents, symbol-level history, and prose proved against code.
 
 ## Documentation you can test
 
@@ -205,8 +227,8 @@ git clone https://github.com/Rajaonarison-Andry-Misandratra-Fiderana/zest && cd 
 ./install.sh
 ```
 
-That builds the workspace and installs `zest` — plus `pith`, `rind`, `magnus`
-and `peel` — into `~/.local/bin`, with a man page and completions for bash, zsh
+That builds the workspace and installs `zest` — plus `pith`, `rind`, `magnus`,
+`peel` and `grove` — into `~/.local/bin`, with a man page and completions for bash, zsh
 and fish. Use `PREFIX=/usr/local ./install.sh` to put it somewhere else.
 
 ```sh
@@ -241,13 +263,17 @@ Windsurf — its own instruction file tells it to use zest first.
 
 If you'd rather paste the rule yourself:
 
-> zest is the code substrate. For any structural question, use `zest` before
-> grep/find/read. `zest <symbol>` first for a decision board; `zest pith …` to
-> locate, extract or edit; `zest pith verify …` to prove a claim before citing
-> it (exit 1 means you're wrong); `zest rind why <service>` for runtime state;
-> `zest peel suspects <sym>` when something used to work; `zest grove map` when
-> you don't know the repo yet; and `zest grove check <file.md>` before shipping
-> documentation. Same question, one tool, then act.
+> zest is the code substrate. For any structural question — callers, callees,
+> reachability, callback wiring, membership, blast radius, when it changed — use
+> `zest` before grep/find/read, in one call. `zest <symbol>` first for a
+> decision board; `zest pith …` to locate, extract or edit; `zest pith verify …`
+> to prove a claim before citing it (exit 1 means you're wrong); `zest rind why
+> <service>` for runtime state; `zest peel suspects <sym>` when something used
+> to work; `zest grove map` when you don't know the repo yet; and `zest grove
+> check <file.md>` before shipping documentation. Text that isn't code structure
+> — shell, YAML, prose, logs, finding files by name — stays with grep and find.
+> Resolution is by name, so scope common names with `--path`. Same question, one
+> tool, then act.
 
 ## Privacy
 

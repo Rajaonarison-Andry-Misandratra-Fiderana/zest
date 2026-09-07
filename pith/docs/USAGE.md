@@ -6,7 +6,7 @@ Complete reference for `pith`, the AST-aware code-search CLI.
 > Every change to a command, flag, output format, or exit code MUST be reflected
 > here in the same commit. If it isn't documented here, it doesn't exist.
 
-Version: 0.3 · Languages: C/C++, JavaScript, TypeScript (+TSX), PHP (detected per file)
+Version: 0.3 · Languages: C, C++, Rust, JavaScript, TypeScript/TSX, PHP, Python, Go, Java, Ruby and C# (detected per file)
 
 pith is both a **search tool** (locate/extract without polluting context) and a
 **deterministic substrate** an agent works through: `verify` proves its claims,
@@ -17,7 +17,7 @@ gives change context. Everything is exact AST + git + compiler — no LLM, no gu
 
 ## 1. What pith is
 
-pith answers **narrow, structural questions** about a C/C++ codebase and returns
+pith answers **narrow, structural questions** about a codebase and returns
 the **minimum verifiable answer**: one verbatim `path:line` per hit, hard-capped.
 It runs on your machine (no LLM in the loop), does the filtering itself, and hands
 back only signal.

@@ -12,7 +12,7 @@
 //!
 //! Everything after the tool name is forwarded verbatim to that tool's own CLI, so
 //! `zest pith brief foo --json` behaves exactly like the standalone `pith brief foo
-//! --json`. All four tools are linked in as libraries, so there is one binary and no
+//! --json`. All five tools are linked in as libraries, so there is one binary and no
 //! subprocess hop between them.
 //!
 //! First-word ergonomics: if the first argument isn't a known tool (`magnus`/`pith`/
@@ -32,13 +32,15 @@ USAGE
 TOOLS
     <symbol>                  SHORTCUT: `zest <symbol>` == `zest magnus <symbol>`.
                               The FIRST LOOK — just name the thing you're chasing.
-    grove  <cmd>              the WHOLE REPO, not one symbol: map · doc · check.
-                              `grove map` in an unfamiliar repo · `grove doc <sym>`
-                              gathers the facts to document it · `grove check <f.md>`
-                              proves the prose (exit 1 = the docs lie).
+    grove  <cmd>              the WHOLE REPO, not one symbol: map · doc · api · stale ·
+                              check. `grove map` in an unfamiliar repo · `grove doc
+                              <sym|path/>` gathers the facts to document it · `grove api`
+                              ranks the public surface · `grove stale` says which docs
+                              the code moved on from · `grove check <f.md>` proves the
+                              prose (exit 1 = the docs lie).
     magnus <symbol>           decision board — one mind-map (pith + rind) + DECIDE
                               hints. Read the board, decide, act.
-    pith   <cmd> <name>       locate · extract · prove · edit (12 languages, `zest pith -h`)
+    pith   <cmd> <name>       locate · extract · prove · edit (11 languages, `zest pith -h`)
                               brief · writes · calls · callers · dispatch · show ·
                               path · impact · verify · apply · history · grep · …
     rind   why <service>      runtime state (systemd / /proc) in one deterministic line
@@ -57,7 +59,8 @@ EXAMPLES
     zest grove map            ← landing in a repo you don't know
     zest ws_collapse          ← the shortcut: straight to the board
     zest magnus ws_collapse
-    zest grove doc resize      ← then write the doc, then `zest grove check <f.md>`
+    zest grove doc resize     ← then write the doc, then `zest grove check <f.md>`
+    zest grove api            ← what is public and still undocumented
     zest pith brief resize
     zest pith verify calls a b
     zest rind why lemond

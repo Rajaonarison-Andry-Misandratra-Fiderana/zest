@@ -12,46 +12,71 @@ question.** One binary, five tools, deterministic: exact AST + git, **no LLM, no
 no network**, sub-second, real exit codes. Languages: C, C++, Rust, JavaScript,
 TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#.
 
-## Hard rule (not optional)
+## The rule — and where it stops
 
-Before you run `grep`, `rg`, `find`, `sed`, or open a file to read code — **STOP**. If the
-question is about code *structure*, zest answers it in ONE call. Reaching for
-grep/find/Read first on a structural question is a defect in this project, not a style
-choice. Same question → one zest call → act.
+**A structural question about code in one of those languages → zest, ONE call, before
+`grep`/`rg`/`find`/`sed`/Read.** Reaching for a text tool there is a defect in this
+project, not a style choice: text search cannot compute reachability, cannot tell a
+mutation from a read, cannot name the function that owns a line, and returns prose you
+then have to guess about.
 
-## The five tools
+**Anything that is not that → grep/rg/find, directly.** zest is not a general search
+engine, and a wasted zest call costs a round-trip like any other. Both halves of the
+line are drawn below. Same question → one tool → act.
 
-| Tool | Answers | Reach for it when |
+## Where zest is the ONLY tool that can answer — never grep these
+
+| The question | The call | Why grep/find/Read cannot |
 |---|---|---|
-| **grove** | the WHOLE repo, and the docs written about it | you don't know this codebase yet, or you are writing/checking documentation |
-| **magnus** | one symbol, everything at once, + what to do next | first look at any symbol — `zest <symbol>` is the shortcut |
-| **pith** | one precise structural question, proved | you need one fact: callers, callees, body, membership, existence |
-| **peel** | *when* it broke and *which commit* did it | "it used to work" |
-| **rind** | is the service running, and why not | the bug may be runtime, not code |
+| is this code reached at all? | `zest pith dead` · `zest pith reachable <sym>` | it is a closure over the call graph; no text search computes it |
+| is it wired as a callback / in an ops table? | `zest pith dispatch <sym>` | the name appears as a *value*, not a call — identical text, different meaning |
+| what breaks if I change this? | `zest pith impact <sym>` · `zest pith path <a> <b>` | transitive reach + test coverage; grep sees one hop and no tests |
+| who calls it — and from which function? | `zest pith callers <sym>` | grep gives a line; only the AST knows the function that encloses it |
+| who MUTATES this vs who READS it? | `zest pith writes <sym>` / `zest pith reads <sym>` | an assignment and a read are the same token to grep |
+| the exact body / signature / fields | `zest pith show`/`sig`/`members <sym>` | AST extent — no whole-file Read, no guessing where the body ends |
+| what is long here, and who would it break? | `zest pith big` | ranked by the AST's own extent + caller counts; a brace counter is a guess |
+| what does this macro/constant come out to? | `zest pith expand 'A + B*2'` | resolves `#define` chains transitively, then evaluates the integer math |
+| is my claim actually true? | `zest pith verify exists\|calls\|writes\|cite …` | an exit code, not a wall of text — and a substring hit never fools it |
+| this symbol's own history | `zest pith history <sym>` · `zest peel when\|blame <sym>` | git at SYMBOL granularity; a file's log is noise |
+| which commit broke it? | `zest peel suspects <sym>` · `zest peel regress --test '<cmd>'` | ranked blame in seconds, then a driverless bisect that restores the tree |
+| what IS this codebase? | `zest grove map` | shape, module graph + cycles, load-bearing symbols, churn, dead code, RISK, and the build/test/run commands — one board |
+| do the docs still tell the truth? | `zest grove check <f.md>` · `zest grove stale` · `zest grove api` | every backticked symbol and `path:line` proved against the tree — exit 1 = the docs lie |
+| everything about one symbol at once | `zest <symbol>` | one board (sig, callers, callees, blast, tested?, wiring, last change) + what to do next |
+| who writes vs reads a FILE, across processes | `zest pith trace <path>` | crosses repo/process boundaries a single call graph cannot see |
+| is the service up, and why not? | `zest rind why <service>` | one verdict line from systemd + /proc instead of a screen of `systemctl status` |
 
-## About to… → do this instead
+## Where grep/rg/find are correct — do not spend a zest call
+
+- **Files zest does not parse:** shell, YAML/TOML/JSON, Markdown prose, HTML/CSS, SQL,
+  Dockerfiles, `.env`, logs, and any language outside the list above.
+- **Finding files by name or glob** → `find` / `ls`.
+- **Non-identifier text:** a log message, a comment phrase, a URL, a config key. If you
+  are already sweeping source, `zest pith grep -E '<regex>'` keeps the output contract;
+  otherwise plain `rg` is the right tool.
+- **Reading a file you are about to rewrite whole** → Read it.
+
+## Read this before you trust an answer
+
+- **Resolution is by NAME.** Homonyms are merged: a repo-wide `run`, `new`, `main` or
+  `parse` shows every namesake's callers as one set. `zest pith defs <name>` lists the
+  namesakes; `--path <substr>` scopes the sweep. On a common name, scope first.
+- **`dead` is source-level** — reachable from main/exports/callbacks/tests. It is not
+  `#ifdef`- or linker-aware; pair it with `--gc-sections` before deleting anything.
+- **"No match" is an ANSWER** (exit 1), not a failure. Do not re-ask grep hoping for a
+  different one.
+- **`peel regress` refuses a dirty tree** (exit 2) — a bisect checks commits out. Commit
+  or stash first.
+
+## About to… → do this instead (the rest is in the table above)
 
 | About to… | Do this instead |
 |---|---|
-| open a repo you don't know | `zest grove map` — shape, module graph + cycles, load-bearing symbols, churn, dead code, and **RISK** (big AND widely reached AND untested). Do NOT read the README first |
-| write or update documentation | `zest grove doc <sym>` — signature, the whole doc block, params, what it writes/reads, **real call sites as usage examples**, covering tests, last commit. It gathers facts; you write the prose |
-| ship a `.md` you just wrote | `zest grove check <file.md>` — exit 1 = you cited a symbol that does not exist |
-| grep a symbol to see what it is | `zest <symbol>` — full board: sig, callers, callees, blast radius, tested?, wiring, last change |
-| grep `fn X(` / `X(` to find callers | `zest pith callers X` — names the caller, not raw lines |
-| read a whole file for one function | `zest pith show X` — verbatim body, kills the Read |
-| grep to check a name exists | `zest pith verify exists X` — exit 1 = no (catches typos grep's substring match hides) |
-| assume "A calls B" | `zest pith verify calls A B` — exit 1 = REFUTED = you are wrong |
-| eyeball a struct's / class's fields | `zest pith members X` — exact list |
-| find dead / unreachable code | `zest pith dead` — **grep CANNOT compute this** |
-| find callback / ops-table wiring | `zest pith dispatch X` — **grep CANNOT see this** |
-| ask who WRITES vs who READS state | `zest pith writes X` / `zest pith reads X` |
-| trace writers vs readers of a file path | `zest pith trace X` — crosses process boundaries |
-| ask "what is long / where is the complexity" | `zest pith big` — ranked by AST extent, with caller counts. **Do not hand-roll an awk brace counter** |
-| resolve a `#define` chain / constant math | `zest pith expand 'A + B*2'` — transitive, then evaluated |
-| sweep for a PATTERN, not a symbol | `zest pith grep -E 'popen\(|system\('` — `--regex` is supported |
-| wonder when something broke | `zest peel suspects X` — ranked commits, seconds, no build |
+| open a repo you don't know | `zest grove map` — do NOT read the README first |
+| write or update documentation | `zest grove doc <sym>` (or `<path/>` for a whole module) — signature, whole doc block, params, writes/reads, **real call sites as usage examples**, covering tests, last commit. It gathers facts; you write the prose |
+| ship a `.md` you just wrote | `zest grove check <file.md>` — exit 1 = you cited something that does not exist |
+| pick what to document next | `zest grove api` — the public surface ranked, undocumented first |
+| sweep for a PATTERN, not a symbol | `zest pith grep -E 'popen\(|system\('` — `--regex`/`-E` IS supported |
 | edit a function | `zest pith apply X --body-file F --check '<build/test>'` — AST byte range, auto-rollback |
-| wonder if a service is up | `zest rind why <service>` — one line: state, exit code, restarts, logs |
 
 ## Full command reference
 
@@ -64,7 +89,7 @@ zest grove doc  <path/>           the same dossier for a whole module/directory
 zest grove api  [path|name]       the public surface, ranked — what to document first
 zest grove stale [file.md …]      which docs the code moved on from (git dates)
 zest grove check [file.md …]      prove the docs against the code — exit 1 = they lie
-      … --api                     also: exported symbols with no doc block
+      … --api --strict --history  undocumented exports · loose names · deleted vs never-true
 
 zest pith defs|sig|show <sym>     definition site · signature+doc · verbatim body
 zest pith callers|calls|callees <sym>     who calls it · its call sites · what it calls
@@ -90,30 +115,27 @@ zest rind why <service>           runtime state in one deterministic line
 zest guide                        the full cheat-sheet, baked into the binary
 ```
 
-Every command takes `--json`. Most take `--budget N` (rows) and `--path <substr>`.
+Every command takes `--json`. Most take `--budget N` (rows), `--path <substr>` (scope —
+use it on common names) and `--since <ref>` (only what changed since a git ref).
 
 ## Non-negotiable
 
-- **Never cite a fact you did not prove.** Run `zest pith verify …` before any structural
-  claim. Exit 1 = REFUTED — fix the claim, never ship it.
-- **Never ship prose you did not prove.** After writing any `.md`, run
-  `zest grove check <file.md>`. Exit 1 means you cited a symbol that does not exist or a
-  `path:line` that does not resolve. It is `pith verify` for documentation.
+- **Never cite a structural fact you did not prove.** `zest pith verify …` first. Exit
+  1 = REFUTED — fix the claim, never ship it.
+- **Never ship prose you did not prove.** After writing any `.md`, `zest grove check
+  <file.md>`. It is `pith verify` for documentation.
 - **Never Read a whole file for one symbol** → `zest pith show <sym>`.
 - **Trust exit codes everywhere:** `0` found/healthy/clean · `1` not-found/refuted/dead ·
   `2` usage error.
 - **Edit safely:** `zest pith apply <sym> --body-file F --check "<build/test>"` — AST byte
   range (no line drift), auto-rollback if the check fails. Never leave a broken file.
-- **Runtime, not code:** `zest rind why <service>` — 1-line verdict before editing blind.
-- **"It used to work":** `zest peel suspects <sym>` ranks the commits that could have
-  broken it (seconds, no build); `zest peel regress --test '<cmd>' --symbol <sym>`
-  proves it by bisecting on its own and prints the culprit's hunks.
-- **A tool that says nothing found is an ANSWER**, not a failure. Do not fall back to grep
-  to get a different one.
+- **Runtime, not code:** `zest rind why <service>` — one-line verdict before editing blind.
+- **"It used to work":** `zest peel suspects <sym>` ranks the commits (seconds, no build);
+  `zest peel regress --test '<cmd>' --symbol <sym>` proves it and prints the culprit's hunks.
 
-grep/find are a fallback for literal-text search only. For anything about how the code
-fits together — callers, callees, reachability, wiring, membership, existence — **zest
-first, always.**
+For anything about how the code fits together — callers, callees, reachability, wiring,
+membership, existence, blast radius, when it changed — **zest first, always.** For text
+that is not code structure, grep is not a fallback, it is the right tool.
 "#;
 
 /// The pointer block written into CLAUDE.md / AGENTS.md, fenced by markers so it can be
@@ -127,20 +149,22 @@ fn pointer_block() -> String {
     format!(
         "{}\n\
 ## 🔴 Code navigation — zest is MANDATORY in this repo\n\
-This project ships [zest.md](zest.md). **Before any grep/find/Read on a structural code question, use `zest`.** It is the required first tool, not an option — deterministic AST + git, no LLM, no index, real exit codes (C, C++, Rust, JS, TS/TSX, PHP, Python, Go, Java, Ruby, C#). Reaching for grep/find/Read first on a structural question is a defect here.\n\
+This project ships [zest.md](zest.md). **Any structural question about code — callers, callees, reachability, wiring, membership, existence, blast radius, when it changed — goes to `zest` FIRST, in one call, before grep/rg/find/Read.** Deterministic AST + git, no LLM, no index, real exit codes (C, C++, Rust, JS, TS/TSX, PHP, Python, Go, Java, Ruby, C#). Reaching for a text tool on a structural question is a defect here.\n\
 \n\
 | Question | Command |\n\
 |---|---|\n\
-| what IS this codebase? | `zest grove map` — shape, module graph + cycles, core symbols, churn, dead code, RISK |\n\
+| what IS this codebase? | `zest grove map` — shape, module graph + cycles, core symbols, churn, dead code, RISK, build/test/run |\n\
 | what is this symbol? | `zest <symbol>` — one board: sig, callers, callees, blast radius, tested?, wiring |\n\
-| one precise fact | `zest pith show\\|callers\\|callees\\|members\\|writes\\|dead\\|dispatch\\|impact <sym>` |\n\
-| is my claim true? | `zest pith verify exists\\|calls\\|writes …` — **exit 1 = you are wrong** |\n\
-| documenting something | `zest grove doc <sym>` for the facts, then `zest grove check <file.md>` to prove the prose |\n\
+| one precise fact | `zest pith show\\|callers\\|callees\\|members\\|reads\\|writes\\|dead\\|dispatch\\|impact\\|big\\|expand <sym>` |\n\
+| is my claim true? | `zest pith verify exists\\|calls\\|writes\\|cite …` — **exit 1 = you are wrong** |\n\
+| documenting something | `zest grove doc <sym>` for the facts · `zest grove api` for what is undocumented · `zest grove check <file.md>` to prove the prose |\n\
 | when did it break? | `zest peel suspects <sym>`, then `zest peel regress --test '<cmd>'` |\n\
 | is the service up? | `zest rind why <service>` |\n\
 | editing a function | `zest pith apply <sym> --body-file F --check '<build/test>'` — auto-rollback |\n\
 \n\
-Exit codes are the contract: **0** found/clean · **1** not-found/refuted/dead · **2** usage. Never cite a structural fact you have not proved, and never ship a `.md` that `zest grove check` rejects. Full loop: [zest.md](zest.md) or `zest guide`.\n\
+**Where grep/rg/find are still the right tool:** files zest does not parse (shell, YAML/TOML/JSON, Markdown prose, HTML/CSS, SQL, logs, other languages), finding files by name, and non-identifier text. zest is not a general search engine — a wasted call costs a round-trip like any other.\n\
+\n\
+**Two things that make an answer wrong if ignored:** resolution is by NAME, so homonyms (`run`, `main`, `parse`) merge — scope with `--path`, list them with `zest pith defs <name>`; and `dead` is source-level, not linker-aware. Exit codes are the contract: **0** found/clean · **1** not-found/refuted/dead · **2** usage. \"No match\" is an answer, not a reason to re-ask grep. Never cite a structural fact you have not proved, and never ship a `.md` that `zest grove check` rejects. Full loop: [zest.md](zest.md) or `zest guide`.\n\
 {}",
         MARK_START, MARK_END
     )
@@ -240,12 +264,14 @@ fn ignore_generated(entries: &[String]) {
         return; // Not a git repo — nothing to ignore.
     }
     let cur = std::fs::read_to_string(".gitignore").unwrap_or_default();
+    // `/zest.md` and `zest.md` ignore the same file at the repo root, so compare without
+    // the anchor — otherwise a second install stacks a duplicate line every time.
     let present: std::collections::HashSet<&str> =
-        cur.lines().map(|l| l.trim()).collect();
+        cur.lines().map(|l| l.trim().trim_start_matches('/')).collect();
     let missing: Vec<&str> = entries
         .iter()
         .map(|s| s.as_str())
-        .filter(|e| !present.contains(e) && !is_tracked(e))
+        .filter(|e| !present.contains(e.trim_start_matches('/')) && !is_tracked(e))
         .collect();
     if missing.is_empty() {
         return;
@@ -317,7 +343,7 @@ _zest() {
         pith) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "$pith_cmds" -- "$cur") ) ;;
         rind) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "why" -- "$cur") ) ;;
         peel) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "suspects when blame regress" -- "$cur") ) ;;
-        grove) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "map doc check" -- "$cur") ) ;;
+        grove) [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "map doc api stale check" -- "$cur") ) ;;
         completions) COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ) ;;
     esac
 }
@@ -338,7 +364,7 @@ _zest() {
         pith) (( CURRENT == 3 )) && _describe -t pith 'pith command' pith_cmds ;;
         rind) (( CURRENT == 3 )) && compadd why ;;
         peel) (( CURRENT == 3 )) && compadd suspects when blame regress ;;
-        grove) (( CURRENT == 3 )) && compadd map doc check ;;
+        grove) (( CURRENT == 3 )) && compadd map doc api stale check ;;
         completions) compadd bash zsh fish ;;
     esac
 }
@@ -352,6 +378,6 @@ complete -c zest -n '__fish_use_subcommand' -a 'grove magnus pith rind peel guid
 complete -c zest -n '__fish_seen_subcommand_from pith' -a 'brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply history cochange dead reachable' -d 'pith command'
 complete -c zest -n '__fish_seen_subcommand_from rind' -a 'why' -d 'runtime state'
 complete -c zest -n '__fish_seen_subcommand_from peel' -a 'suspects when blame regress' -d 'regression finder'
-complete -c zest -n '__fish_seen_subcommand_from grove' -a 'map doc check' -d 'whole-repo tool'
+complete -c zest -n '__fish_seen_subcommand_from grove' -a 'map doc api stale check' -d 'whole-repo tool'
 complete -c zest -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish' -d 'shell'
 "#;

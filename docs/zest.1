@@ -35,6 +35,11 @@ flagged, the load\-bearing symbols, the heavy ones, what churns, what is dead, a
 every fact needed to document it \(em full signature, the whole doc block, parameters,
 the state it writes and reads, callees, real call sites verbatim as usage examples,
 covering tests, last commit. Generates no prose.
+.BR api " [\fIpath|name\fR]:"
+the public surface ranked by reach, undocumented symbols first \(em what to document next.
+.BR stale " [\fIfile.md\fR ...]:"
+which documents the code moved on from, by git date, with the commit that moved each
+cited file. Old is not wrong: this ranks WHICH doc to re-read, it does not judge.
 .BR check " [\fIfile.md\fR ...]:"
 proves the documentation against the code \(em every backticked symbol must exist,
 every \fIpath:line\fR citation must resolve, and a doc block naming a parameter the
@@ -52,10 +57,11 @@ turn each fact into the next action.
 .TP
 .B pith \fIcmd name\fR
 Locate \(bu extract \(bu prove \(bu edit. Languages: C, C++, Rust, JavaScript,
-TypeScript/TSX, PHP. Commands:
-.BR defs ", " sig ", " refs ", " callers ", " calls ", " writes ", " members ", "
-.BR show ", " bundle ", " dispatch ", " path ", " impact ", " grep ", " brief ", "
-.BR symbols ", " verify ", " apply ", " history ", " cochange ", " dead ", " reachable .
+TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#. Commands:
+.BR defs ", " sig ", " refs ", " callers ", " calls ", " callees ", " writes ", "
+.BR reads ", " members ", " show ", " bundle ", " dispatch ", " path ", " impact ", "
+.BR grep ", " brief ", " symbols ", " expand ", " trace ", " big ", " verify ", "
+.BR apply ", " history ", " cochange ", " dead ", " reachable .
 .TP
 .B rind why \fIservice\fR
 Runtime state (systemd / /proc) as one deterministic line: up/dead + why.
@@ -83,14 +89,28 @@ Print a shell completion script for the given shell.
 .TP
 .B zest man
 Show this manual page.
+.SH SCOPE
+.B zest
+owns \fIstructure\fR in the languages above \(em reachability, wiring, callers, mutation
+versus read, blast radius, symbol\-level history, docs proved against code. Everything
+else (shell, YAML, prose, logs, finding files by name) belongs to
+.BR grep (1)
+and
+.BR find (1).
+Two limits: the call graph resolves by NAME, so homonyms merge (scope with \fB\-\-path\fR),
+and
+.B dead
+is source\-level, not \fB#ifdef\fR\- or linker\-aware.
 .SH THE LOOP
 .nf
+0. NEW REPO     zest grove map           \(-> what IS this codebase, one board
 1. FIRST LOOK   zest <symbol>            \(-> the decision board, then act
 2. locate       zest pith <cmd> <name>   one narrow question, one tool
 3. prove        zest pith verify \&...      exit 1 = REFUTED = you are wrong
 4. edit         zest pith apply \&...        AST\-located, auto\-rollback on a failing check
 5. runtime      zest rind why <service>  fix the process first if it is dead
 6. since when   zest peel suspects <sym>  "it used to work" is a git question
+7. document     zest grove doc <sym>     \(-> write it, then zest grove check <f.md>
 .fi
 .SH EXIT STATUS
 .TP
@@ -115,6 +135,8 @@ zest install
 .SH SEE ALSO
 Run
 .B zest guide
-for the full agent brief. Project docs: pith/docs/WORKFLOW.md.
+for the full agent brief (the same text as USAGE.md in the source tree), and
+.B zest install
+to drop it into a project. Project docs: README.md.
 .SH AUTHOR
 Fiderana.

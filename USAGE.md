@@ -14,8 +14,9 @@ There is **one** command: `zest`. Every tool is a subcommand.
 zest <symbol>              FIRST LOOK shortcut — identical to `zest magnus <symbol>`
 zest grove  map            NEW REPO — what IS this codebase, one ranked board
 zest grove  doc <symbol>   the facts to document it · check proves what you wrote
+zest grove  api|stale      what is public and undocumented · which docs went behind
 zest magnus <symbol>       FIRST LOOK — one decision board (facts + what to do)
-zest pith   <cmd> …        locate · extract · prove · edit  (12 languages, see below)
+zest pith   <cmd> …        locate · extract · prove · edit  (11 languages, see below)
 zest rind   why <service>  runtime state (systemd / /proc) in one line
 zest peel   <cmd> <symbol> WHEN it broke — which commit, over git, at symbol level
 zest guide                 print this brief (baked into the binary — no file to fetch)
@@ -28,6 +29,37 @@ the shortest FIRST LOOK** — just name what you're chasing. Never call `magnus`
 These are deterministic local CLIs: exact AST + git + compiler, no LLM, no index,
 sub-0.2s, real exit codes. Use them **before** grep/find/Read for any structural
 question. Spend tokens reasoning, not searching — and never cite an unproven claim.
+
+---
+
+## Rule 1 — the boundary (what zest owns, what grep still owns)
+
+zest is not a general search engine. It owns **structure** in the languages it parses:
+C, C++, Rust, JavaScript, TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#. Inside that
+domain — reachability, callback wiring, callers, mutation versus read, blast radius,
+symbol-level history, docs proved against code — a text tool is the wrong answer, and
+`zest.md` (or `zest install`) has the question-by-question table. Outside it, a zest
+call is a wasted round-trip.
+
+**Use grep/rg/find instead — a zest call here buys nothing:**
+
+* files zest does not parse: shell, YAML/TOML/JSON, Markdown prose, HTML/CSS, SQL,
+  Dockerfiles, `.env`, logs — and any language outside the eleven;
+* finding files by name or glob;
+* non-identifier text: a log message, a comment phrase, a URL, a config key. Already
+  sweeping source? `zest pith grep -E '<regex>'` keeps the output contract and the
+  budget; otherwise plain `rg` is right;
+* reading a file you are about to rewrite whole.
+
+**Three things that make a zest answer wrong if you ignore them:**
+
+* **Resolution is by NAME.** Homonyms merge — a repo-wide `run` or `main` reports every
+  namesake's callers as one set. `zest pith defs <name>` lists the namesakes,
+  `--path <substr>` scopes the sweep. On a common name, scope first.
+* **`dead` is source-level** (reachable from main/exports/callbacks/tests), not `#ifdef`-
+  or linker-aware. Confirm with `--gc-sections` before deleting.
+* **"No match" is an answer** (exit 1), not a failure — do not re-ask grep hoping for a
+  different one. `peel regress` also refuses a dirty tree (exit 2): commit or stash.
 
 ---
 
@@ -122,7 +154,8 @@ is exit 0, not an accusation.
 
 ## `zest pith` — locate · extract · prove · edit
 
-Every command takes an exact identifier `<name>` except `grep` (literal substring — **no regex**).
+Every command takes an exact identifier `<name>` except `grep`, which takes a pattern
+(literal by default, a real regex with `--regex` / `-E`).
 
 **Locate / extract**
 
@@ -244,9 +277,10 @@ Exit codes: `0` healthy · `1` failed/inactive · `2` not found.
 
 ## Copy-paste one-liner (drop into any agent's rules)
 
-> **zest is the code substrate. For any structural question use `zest` before
-> grep/find/Read. `zest magnus <symbol>` FIRST to get a decision board; `zest pith …`
-> to locate/extract/edit; `zest pith verify …` to prove any claim before citing it
-> (exit 1 = you're wrong); `zest rind why <service>` for runtime state; `zest peel
-> suspects <sym>` the moment something "used to work". Always invoke
-> via `zest <tool>`, never the bare tool name. Same question → one tool → act.**
+> **zest is the code substrate. Every structural question about code goes to `zest`
+> before grep/find/Read, in one call: `zest grove map` for a new repo, `zest <symbol>`
+> for a decision board, `zest pith …` to locate/extract/edit, `zest pith verify …` to
+> prove a claim before citing it (exit 1 = you're wrong), `zest grove check <file.md>`
+> before shipping a doc, `zest rind why <service>` for runtime, `zest peel suspects
+> <sym>` when it used to work. Text that is not code structure stays with grep/find.
+> Same question → one tool → act.**

@@ -128,6 +128,22 @@ fn install_creates_the_brief_and_wires_an_instruction_file() {
     assert!(agents.contains("<!-- zest:start -->") && agents.contains("<!-- zest:end -->"), "pointer block not fenced");
 }
 
+/// The brief only changes behaviour if it draws BOTH halves of the line: what zest owns,
+/// and what still belongs to grep. Half a rule is how an agent learns to distrust it.
+#[test]
+fn the_brief_states_the_whole_boundary() {
+    let d = workdir("install_boundary");
+    assert!(run(&d, &["install"]).status.success());
+    let brief = fs::read_to_string(d.join("zest.md")).unwrap();
+
+    // Every grove verb, or a whole tool's surface is invisible to the reader.
+    for verb in ["map", "doc", "api", "stale", "check"] {
+        assert!(brief.contains(&format!("grove {}", verb)), "the brief never shows `grove {}`", verb);
+    }
+    // The other half: where a zest call is the wrong call.
+    assert!(brief.contains("grep/rg/find are correct"), "the brief never says where grep is right");
+}
+
 #[test]
 fn install_updates_every_existing_instruction_file_in_place() {
     let d = workdir("install_wire");
@@ -170,9 +186,17 @@ fn install_git_ignores_only_what_it_generates() {
     fs::write(d.join("CLAUDE.md"), "# Rules\n").unwrap();
     Command::new("git").current_dir(&d).args(["add", "CLAUDE.md"]).output().unwrap();
     Command::new("git").current_dir(&d).args(["commit", "-qm", "i"]).output().unwrap();
+    // Already ignored, written the anchored way — the same rule, and must not be re-added.
+    fs::write(d.join(".gitignore"), "/zest.md\n").unwrap();
 
     assert!(run(&d, &["install"]).status.success());
     let ignore = fs::read_to_string(d.join(".gitignore")).unwrap_or_default();
     assert!(ignore.contains("zest.md"), ".gitignore did not pick up the generated brief:\n{}", ignore);
+    assert_eq!(
+        ignore.lines().filter(|l| l.trim().trim_start_matches('/') == "zest.md").count(),
+        1,
+        "an anchored rule was duplicated:\n{}",
+        ignore
+    );
     assert!(!ignore.contains("CLAUDE.md"), "a tracked instruction file was git-ignored:\n{}", ignore);
 }

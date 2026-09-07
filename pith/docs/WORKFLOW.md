@@ -1,7 +1,10 @@
 # The agent workflow — magnus · pith · rind
 
-Three small deterministic tools that compose into a decision loop. The point is to
-spend tokens **reasoning**, not **searching**, and to never trust an unproven claim.
+The decision loop at the centre of zest: spend tokens **reasoning**, not **searching**,
+and never trust an unproven claim. Two more tools sit around it — `grove` for the whole
+repo and its documentation, `peel` for *when* something broke. All five run through the
+one `zest` command; `zest guide` is the current, complete brief, including the line
+where zest stops and `grep` is the right tool again.
 
 ```
         ┌─────────────────────────────────────────────────────────────┐
