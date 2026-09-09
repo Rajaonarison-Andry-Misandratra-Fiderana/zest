@@ -197,3 +197,79 @@ fn history_lists_commits() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).contains("init"), "should show the init commit");
 }
+
+// ── edit: the atomic multi-edit verb ────────────────────────────────────────
+
+/// A two-file repo, so the all-or-nothing claim is tested across a file boundary.
+fn multi_repo(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("pith_edit_{}", tag));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("lib.c"), "int add(int a, int b) {\n    return a - b;\n}\n").unwrap();
+    fs::write(
+        d.join("main.c"),
+        "int add(int a, int b);\n/* \"add\" here is prose, never renamed */\nint main(void) { return add(1, 2); }\n",
+    )
+    .unwrap();
+    d
+}
+
+#[test]
+fn edit_lands_every_op_atomically() {
+    let d = multi_repo("land");
+    fs::write(
+        d.join("plan.txt"),
+        "# fix the bug, add a sibling, rename across both files\n\
+         body add\n<<<\n{\n    return a + b;\n}\n>>>\n\
+         insert add\n<<<\nint sub(int a, int b) { return a - b; }\n>>>\n\
+         rename add plus\n",
+    )
+    .unwrap();
+    let out = run(&d, &["edit", "--plan", "plan.txt", "--check", "cc -fsyntax-only lib.c main.c"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let lib = fs::read_to_string(d.join("lib.c")).unwrap();
+    let main = fs::read_to_string(d.join("main.c")).unwrap();
+    assert!(lib.contains("return a + b"), "body replaced: {}", lib);
+    assert!(lib.contains("int sub("), "sibling inserted: {}", lib);
+    assert!(lib.contains("int plus(int a"), "definition renamed: {}", lib);
+    assert!(main.contains("return plus(1, 2)"), "call site renamed across files: {}", main);
+    // The AST is what makes this safe where sed is not: prose keeps the old name.
+    assert!(main.contains("\"add\" here is prose"), "string/comment untouched: {}", main);
+}
+
+#[test]
+fn edit_rolls_back_every_file_when_the_check_fails() {
+    let d = multi_repo("rollback");
+    let before = (fs::read_to_string(d.join("lib.c")).unwrap(), fs::read_to_string(d.join("main.c")).unwrap());
+    fs::write(
+        d.join("plan.txt"),
+        "body add\n<<<\n{\n    return a + b oops;\n}\n>>>\nrename add plus\n",
+    )
+    .unwrap();
+    let out = run(&d, &["edit", "--plan", "plan.txt", "--check", "cc -fsyntax-only lib.c main.c"]);
+    assert_eq!(out.status.code(), Some(1), "a failing check is exit 1");
+    let after = (fs::read_to_string(d.join("lib.c")).unwrap(), fs::read_to_string(d.join("main.c")).unwrap());
+    assert_eq!(before, after, "both files must be byte-identical after a rollback");
+}
+
+#[test]
+fn edit_refuses_before_writing_anything() {
+    let d = multi_repo("refuse");
+    let before = fs::read_to_string(d.join("lib.c")).unwrap();
+    // The first op is fine, the second names a symbol that does not exist: the whole
+    // plan must be rejected at resolution time, leaving the tree untouched.
+    fs::write(d.join("plan.txt"), "body add\n<<<\n{ return a + b; }\n>>>\ndelete no_such_symbol\n").unwrap();
+    let out = run(&d, &["edit", "--plan", "plan.txt"]);
+    assert_eq!(out.status.code(), Some(2), "an unresolvable plan is a usage error");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing written"));
+    assert_eq!(fs::read_to_string(d.join("lib.c")).unwrap(), before, "no partial write");
+}
+
+#[test]
+fn edit_refuses_a_rename_onto_an_existing_symbol() {
+    let d = multi_repo("collide");
+    fs::write(d.join("plan.txt"), "rename add main\n").unwrap();
+    let out = run(&d, &["edit", "--plan", "plan.txt"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already defined"));
+}

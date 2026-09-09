@@ -55,7 +55,10 @@ COMMANDS
     verify calls <a> <b>         does a directly call b?
     verify writes <sym>          is the symbol ever mutated?
     verify cite <path:line> <s>  does that line really contain <s>? (citation check)
-    apply  <sym> --body-file F   replace the symbol's body (AST-located), then --check
+    apply  <sym> --body-file F   replace ONE symbol's body (AST-located), then --check
+    edit   --plan F              land a WHOLE change atomically: body/decl/insert/
+                                 delete/rename across any number of symbols and files,
+                                 one --check, every file rolled back if it fails
     history <sym>                commits that changed the symbol's own lines (git -L)
     cochange <file|sym>          files that historically change WITH it (git coupling)
     big                          longest function bodies, ranked, each with its caller
@@ -75,8 +78,9 @@ OPTIONS
     --json               JSONL output (one object per line, trailing {"more":N})
     --regex, -E          grep: treat <pattern> as a regex (default is literal)
     --body-file F        apply: file with the replacement body (or pipe on stdin)
-    --check "cmd"        apply: run cmd after the edit; roll back on non-zero exit
-    --dry-run            apply: print the change, don't write
+    --plan F             edit: file with the edit plan ("-" or omitted = stdin)
+    --check "cmd"        apply/edit: run cmd after the edit; roll back on non-zero exit
+    --dry-run            apply/edit: print the change, don't write
     --decl               apply: replace the whole definition, not just the body
     --root <name>        dead/reachable: extra entry-point root (repeatable)
     -h, --help           this text
@@ -85,7 +89,41 @@ CONTRACT
     One verbatim source line per hit. Results ranked + clustered by file. Truncation
     is always announced, never silent. Exit 0 = hits, 1 = no match, 2 = usage error.
 
+EDIT PLAN (for `edit`)
+    One op per line; `#` comments and blank lines ignored. Ops that carry new source
+    take a `<<<` … `>>>` block, so the code goes in verbatim — nothing to escape.
+    Add `--path <substr>` to any op to disambiguate a name defined more than once.
+
+        body   <sym>          replace the body           (needs a block)
+        decl   <sym>          replace the whole definition, signature included
+        insert <sym>          splice new code in after that definition
+        delete <sym>          remove the whole definition
+        rename <old> <new>    rewrite every AST occurrence — strings and comments
+                              are left alone, which is why this is not `sed`
+
+    Every op is resolved to a byte range BEFORE anything is written: an unknown or
+    ambiguous name aborts the plan with nothing touched. Then all files are spliced,
+    `--check` runs ONCE, and a failure restores every one of them.
+
+        $ cat plan.txt
+        body add
+        <<<
+        {
+            return a + b;
+        }
+        >>>
+        insert add
+        <<<
+        int sub(int a, int b) { return a - b; }
+        >>>
+        rename add plus
+        delete dead_helper
+
+        $ pith edit --plan plan.txt --check "make -s test"
+        applied + verified: 5 edit(s) across 2 file(s) (check `make -s test` passed)
+
 EXAMPLES
+    pith edit --plan plan.txt --check "cargo test"
     pith writes plane_slide_hidden
     pith calls wlr_scene_node_set_enabled --arg true
     pith sig resize
@@ -139,6 +177,10 @@ pub fn run(args: &[String]) -> i32 {
             }
             "--json" => opts.json = true,
             "--regex" | "-E" => opts.regex = true,
+            "--plan" => {
+                i += 1;
+                opts.plan = args.get(i).cloned();
+            }
             "--body-file" => {
                 i += 1;
                 opts.body_file = args.get(i).cloned();
@@ -171,7 +213,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
-    if matches!(cmd_name.as_str(), "verify" | "apply" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace" | "big" | "long") {
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "edit" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace" | "big" | "long") {
         let pairs = walk::collect_pairs(Path::new("."), &opts);
         let code = match cmd_name.as_str() {
             "symbols" | "sym" => match positional.first() {
@@ -222,6 +264,7 @@ pub fn run(args: &[String]) -> i32 {
                 }
             }
             "verify" => verbs::run_verify(&pairs, &positional, &opts),
+            "edit" => crate::edit::run_edit(&pairs, &opts),
             "apply" => match positional.first() {
                 Some(sym) => verbs::run_apply(&pairs, sym, &opts),
                 None => {

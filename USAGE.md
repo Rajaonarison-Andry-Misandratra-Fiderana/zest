@@ -78,7 +78,13 @@ call is a wasted round-trip.
    one tool → the minimum verifiable answer.
 3. **Prove before you cite — `zest pith verify …`.** Exit 1 = REFUTED = you are wrong.
    Fix your claim; do not ship it.
-4. **Edit safely — `zest pith apply …`.** AST-located, auto-rollback on a failing check.
+4. **Write the change — `zest pith edit --plan F --check '<cmd>'`.** One plan, every op
+   the change needs (rewrite a body, replace a definition, insert a new function, delete
+   a dead one, rename a symbol repo-wide), across as many files as it takes. Resolved to
+   AST byte ranges *before* anything is written, so a wrong name aborts with the tree
+   untouched; then it all lands at once, the check runs once, and every file is restored
+   if it fails. `zest pith apply <sym> --body-file F` is the one-body shortcut. Never
+   `sed -i`, never a line-numbered patch.
 5. **Runtime, not code — `zest rind why <service>`.** If magnus flags a service FAILED,
    fix the _process_ first; don't edit code blind.
 6. **Writing docs — `zest grove doc <symbol>`, then `zest grove check <file.md>`.**
@@ -211,13 +217,63 @@ zest pith verify cite   <path:line> <s>  does that line really contain <s>?
 
 Exit 0 = CONFIRMED, exit 1 = REFUTED (you're wrong — correct it, don't cite).
 
-**Edit safely (never leave a broken file)**
+**Write the change — `edit` (never leave a broken file, never leave half a change)**
+
+`apply` lands one body in one file. A real change is rarely that: it rewrites two
+functions, adds a third, drops a helper and renames a symbol — and half of that, left on
+disk because the last step failed, is worse than none. `edit` takes the whole plan.
 
 ```
-zest pith apply <sym> --body-file F --check "<build/test cmd>"   # rollback if check fails
-zest pith apply <sym> --body-file F --dry-run                    # preview, don't write
-zest pith apply <sym> --body-file F --decl                       # replace whole definition
+zest pith edit --plan F --check "<build/test cmd>"   # land it all, or land none of it
+zest pith edit --plan F --dry-run                    # list every resolved edit, write nothing
+zest pith edit --plan -                              # read the plan from stdin
+zest pith apply <sym> --body-file F --check "<cmd>"  # the one-body shortcut, same engine
+zest pith apply <sym> --body-file F --decl           # replace whole definition
 ```
+
+The plan is one op per line; `#` comments and blank lines are ignored. Ops that carry
+new source take a `<<< … >>>` block, so **code goes in verbatim — there is nothing to
+escape**, which is exactly where a JSON patch format goes wrong. Any op takes
+`--path <substr>` to disambiguate a name that is defined more than once.
+
+```
+body   <sym>          replace the body                      (block)
+decl   <sym>          replace the whole definition          (block)
+insert <sym>          splice new code in after it           (block)
+delete <sym>          remove the whole definition
+rename <old> <new>    rewrite every AST occurrence of the symbol
+```
+
+`rename` is the one to reach for instead of `sed -i`: the spans come from the parse
+tree, so the same word inside a string literal, a comment, or a longer identifier is
+left alone — and a rename onto a name that already exists is refused, not silently
+merged. Resolution is still by NAME, so scope a common one with `--path`.
+
+```
+$ cat plan.txt
+# fix the bug, add the sibling it needs, retire the helper, rename
+body add
+<<<
+{
+    return a + b;
+}
+>>>
+insert add
+<<<
+int sub(int a, int b) { return a - b; }
+>>>
+rename add plus
+delete dead_helper
+
+$ zest pith edit --plan plan.txt --check "make -s test"
+applied + verified: 6 edit(s) across 2 file(s) (check `make -s test` passed)
+```
+
+Exit `0` = landed and verified · `1` = the check failed, **every file restored** ·
+`2` = the plan did not resolve (unknown, ambiguous or overlapping), nothing written.
+A rename site that falls inside a body this same plan replaces is dropped, not
+refused — the new text is authoritative. The whole plan costs one parse, so a
+twenty-op change is as fast as a one-op change.
 
 **History & coupling**
 
@@ -279,7 +335,8 @@ Exit codes: `0` healthy · `1` failed/inactive · `2` not found.
 
 > **zest is the code substrate. Every structural question about code goes to `zest`
 > before grep/find/Read, in one call: `zest grove map` for a new repo, `zest <symbol>`
-> for a decision board, `zest pith …` to locate/extract/edit, `zest pith verify …` to
+> for a decision board, `zest pith …` to locate/extract, `zest pith edit --plan F --check
+> '<cmd>'` to WRITE the change (atomic, AST-located, rolled back as one), `zest pith verify …` to
 > prove a claim before citing it (exit 1 = you're wrong), `zest grove check <file.md>`
 > before shipping a doc, `zest rind why <service>` for runtime, `zest peel suspects
 > <sym>` when it used to work. Text that is not code structure stays with grep/find.

@@ -1604,3 +1604,182 @@ impl Graph {
         v
     }
 }
+
+// ── identifier location (rename) ────────────────────────────────────────────
+
+/// One identifier occurrence, with the byte range needed to rewrite it in place.
+pub struct IdentLoc {
+    pub path: String,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub line: usize,
+}
+
+/// Every AST identifier node whose text is exactly `name`, across the given files.
+///
+/// This is what makes `edit`'s rename safe where `sed` is not: the spans come from
+/// the parse tree, so a matching word inside a string literal, a comment or a longer
+/// identifier is never touched. Resolution is still by NAME (pith's documented
+/// limit) — homonyms in unrelated scopes merge, so scope with `--path` on a common
+/// name.
+pub fn locate_idents(files: &[(String, String, Lang)], name: &str) -> Vec<IdentLoc> {
+    let mut refs_qs: HashMap<Lang, Query> = HashMap::new();
+    for &lang in &Lang::ALL {
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.refs_q()) {
+            refs_qs.insert(lang, q);
+        }
+    }
+    let mut out: Vec<IdentLoc> = files
+        .par_iter()
+        .flat_map_iter(|(label, src, lang)| {
+            let mut local: Vec<IdentLoc> = Vec::new();
+            if !src.contains(name) {
+                return local.into_iter();
+            }
+            let bytes = src.as_bytes();
+            let rq = match refs_qs.get(lang) {
+                Some(q) => q,
+                None => return local.into_iter(),
+            };
+            let tree = match parse_with(*lang, src) {
+                Some(t) => t,
+                None => return local.into_iter(),
+            };
+            run_q(rq, tree.root_node(), bytes, |m, query| {
+                if let Some(n) = cap(m, query, "id") {
+                    if text(n, bytes) == name {
+                        local.push(IdentLoc {
+                            path: label.clone(),
+                            start_byte: n.start_byte(),
+                            end_byte: n.end_byte(),
+                            line: n.start_position().row + 1,
+                        });
+                    }
+                }
+            });
+            local.into_iter()
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.start_byte.cmp(&b.start_byte)));
+    // A node can be captured by more than one pattern in refs_q; keep one span each.
+    out.dedup_by(|a, b| a.path == b.path && a.start_byte == b.start_byte);
+    out
+}
+
+/// Locate every definition AND every identifier occurrence an `edit` plan needs, in
+/// **one** parse of the tree.
+///
+/// The naive shape — call `locate_symbol` per op — re-parses the whole repo once per
+/// step, so a ten-step plan pays ten full passes. A plan is known up front, so the
+/// names are too: parse each file once, run the defs query and the refs query over
+/// that single tree, and bucket the results by name. Plan cost stops scaling with the
+/// number of edits.
+#[allow(clippy::type_complexity)]
+pub fn locate_for_edit(
+    files: &[(String, String, Lang)],
+    def_names: &[String],
+    ident_names: &[String],
+) -> (HashMap<String, Vec<DefLoc>>, HashMap<String, Vec<IdentLoc>>) {
+    let mut defs_qs: HashMap<Lang, Query> = HashMap::new();
+    let mut refs_qs: HashMap<Lang, Query> = HashMap::new();
+    for &lang in &Lang::ALL {
+        if let Ok(q) = Query::new(&lang.ts_language(), lang.defs_q()) {
+            defs_qs.insert(lang, q);
+        }
+        if !ident_names.is_empty() {
+            if let Ok(q) = Query::new(&lang.ts_language(), lang.refs_q()) {
+                refs_qs.insert(lang, q);
+            }
+        }
+    }
+    // A file that mentions none of the names cannot define or reference one — skip
+    // the parse entirely, the same pre-gate the single-name locators use.
+    let gates: Vec<&str> = def_names.iter().chain(ident_names).map(|n| leaf_token(n)).filter(|g| !g.is_empty()).collect();
+
+    let found: Vec<(Vec<(String, DefLoc)>, Vec<(String, IdentLoc)>)> = files
+        .par_iter()
+        .map(|(label, src, lang)| {
+            let mut ds: Vec<(String, DefLoc)> = Vec::new();
+            let mut is: Vec<(String, IdentLoc)> = Vec::new();
+            if !gates.iter().any(|g| src.contains(g)) {
+                return (ds, is);
+            }
+            let bytes = src.as_bytes();
+            let tree = match parse_with(*lang, src) {
+                Some(t) => t,
+                None => return (ds, is),
+            };
+            let root = tree.root_node();
+            if let Some(dq) = defs_qs.get(lang) {
+                run_q(dq, root, bytes, |m, query| {
+                    let decl = match cap(m, query, "decl") {
+                        Some(n) => n,
+                        None => return,
+                    };
+                    let got = match base_ident(decl, bytes, *lang) {
+                        Some((_, s)) => s,
+                        None => return,
+                    };
+                    if !def_names.iter().any(|n| n == &got) {
+                        return;
+                    }
+                    let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
+                    let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+                    let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
+                    let body = outer.child_by_field_name("body").map(|b| (b.start_byte(), b.end_byte()));
+                    ds.push((
+                        got,
+                        DefLoc {
+                            path: label.clone(),
+                            start_byte: outer.start_byte(),
+                            end_byte: outer.end_byte(),
+                            body,
+                            start_line: outer.start_position().row + 1,
+                            end_line: outer.end_position().row + 1,
+                            is_proto,
+                        },
+                    ));
+                });
+            }
+            if let Some(rq) = refs_qs.get(lang) {
+                run_q(rq, root, bytes, |m, query| {
+                    if let Some(n) = cap(m, query, "id") {
+                        let got = text(n, bytes);
+                        if ident_names.iter().any(|x| x == got) {
+                            is.push((
+                                got.to_string(),
+                                IdentLoc {
+                                    path: label.clone(),
+                                    start_byte: n.start_byte(),
+                                    end_byte: n.end_byte(),
+                                    line: n.start_position().row + 1,
+                                },
+                            ));
+                        }
+                    }
+                });
+            }
+            (ds, is)
+        })
+        .collect();
+
+    let mut defs: HashMap<String, Vec<DefLoc>> = HashMap::new();
+    let mut idents: HashMap<String, Vec<IdentLoc>> = HashMap::new();
+    for (ds, is) in found {
+        for (name, d) in ds {
+            defs.entry(name).or_default().push(d);
+        }
+        for (name, i) in is {
+            idents.entry(name).or_default().push(i);
+        }
+    }
+    for v in defs.values_mut() {
+        v.sort_by(|a, b| a.is_proto.cmp(&b.is_proto).then_with(|| a.path.cmp(&b.path)).then_with(|| a.start_line.cmp(&b.start_line)));
+    }
+    for v in idents.values_mut() {
+        v.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.start_byte.cmp(&b.start_byte)));
+        // refs_q can capture one node under several patterns; keep one span each.
+        v.dedup_by(|a, b| a.path == b.path && a.start_byte == b.start_byte);
+    }
+    (defs, idents)
+}

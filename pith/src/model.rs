@@ -77,6 +77,7 @@ pub struct Opts {
     pub values: bool,      // for `writes`: show distinct RHS values (enum mode)
     pub count: bool,       // print only the hit count
     pub body_file: Option<String>, // apply: file holding the new body text
+    pub plan: Option<String>,      // edit: file holding the multi-edit plan ("-" = stdin)
     pub check: Option<String>,     // apply: command to run; roll back if it fails
     pub dry_run: bool,     // apply: show the change, don't write
     pub use_decl: bool,    // apply: replace the whole definition, not just the body
@@ -96,6 +97,7 @@ impl Default for Opts {
             values: false,
             count: false,
             body_file: None,
+            plan: None,
             check: None,
             dry_run: false,
             use_decl: false,

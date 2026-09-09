@@ -42,7 +42,7 @@ zest answers each of those with one command and an exit code you can act on.
 
 | Tool | What it does |
 |---|---|
-| **pith** | The workhorse. Finds, extracts and proves facts about code — definitions, callers, mutations, dead code. |
+| **pith** | The workhorse. Finds, extracts and proves facts about code — definitions, callers, mutations, dead code — and writes the change back, atomically, through the same AST. |
 | **rind** | The runtime probe. Is this service up, and if not, why — in one line. |
 | **peel** | The regression finder. When it broke and which commit did it, read at the symbol level, plus a driverless bisect. |
 | **magnus** | The boss. Bundles the rest into one decision board for a symbol, and says what to do next. |
@@ -57,7 +57,8 @@ All of them run through one command:
 ```
 zest grove map           # landing in a repo you don't know — one board
 zest <symbol>            # first look at anything — one decision board
-zest pith <cmd> …        # find · extract · prove · edit
+zest pith <cmd> …        # find · extract · prove
+zest pith edit --plan F  # write the change — atomic, AST-located, rolled back as one
 zest rind why <service>  # is it running?
 zest peel suspects <sym> # it used to work — which commit broke it?
 zest grove api           # the public surface, ranked — what to document first
@@ -214,7 +215,7 @@ with are C.
 
 Already on any normal distro, listed only so nothing surprises you: systemd,
 which `rind` reads for service state (without it `rind` falls back to scanning
-`/proc`, and the other tools don't care); `sh`, for `pith apply --check`;
+`/proc`, and the other tools don't care); `sh`, for `pith edit`/`apply --check`;
 `man-db` if you want `man zest`. Cargo fetches crates, so the build needs
 network.
 
@@ -266,7 +267,8 @@ If you'd rather paste the rule yourself:
 > zest is the code substrate. For any structural question — callers, callees,
 > reachability, callback wiring, membership, blast radius, when it changed — use
 > `zest` before grep/find/read, in one call. `zest <symbol>` first for a
-> decision board; `zest pith …` to locate, extract or edit; `zest pith verify …`
+> decision board; `zest pith …` to locate or extract, and `zest pith edit --plan F --check
+> '<cmd>'` to write the change; `zest pith verify …`
 > to prove a claim before citing it (exit 1 means you're wrong); `zest rind why
 > <service>` for runtime state; `zest peel suspects <sym>` when something used
 > to work; `zest grove map` when you don't know the repo yet; and `zest grove

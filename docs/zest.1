@@ -61,7 +61,7 @@ TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#. Commands:
 .BR defs ", " sig ", " refs ", " callers ", " calls ", " callees ", " writes ", "
 .BR reads ", " members ", " show ", " bundle ", " dispatch ", " path ", " impact ", "
 .BR grep ", " brief ", " symbols ", " expand ", " trace ", " big ", " verify ", "
-.BR apply ", " history ", " cochange ", " dead ", " reachable .
+.BR apply ", " edit ", " history ", " cochange ", " dead ", " reachable .
 .TP
 .B rind why \fIservice\fR
 Runtime state (systemd / /proc) as one deterministic line: up/dead + why.
@@ -107,7 +107,9 @@ is source\-level, not \fB#ifdef\fR\- or linker\-aware.
 1. FIRST LOOK   zest <symbol>            \(-> the decision board, then act
 2. locate       zest pith <cmd> <name>   one narrow question, one tool
 3. prove        zest pith verify \&...      exit 1 = REFUTED = you are wrong
-4. edit         zest pith apply \&...        AST\-located, auto\-rollback on a failing check
+4. edit         zest pith edit \-\-plan F   the whole change at once: body/decl/insert/
+                                         delete/rename across files, AST\-located,
+                                         one check, every file rolled back if it fails
 5. runtime      zest rind why <service>  fix the process first if it is dead
 6. since when   zest peel suspects <sym>  "it used to work" is a git question
 7. document     zest grove doc <sym>     \(-> write it, then zest grove check <f.md>

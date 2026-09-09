@@ -44,6 +44,8 @@ line are drawn below. Same question → one tool → act.
 | everything about one symbol at once | `zest <symbol>` | one board (sig, callers, callees, blast, tested?, wiring, last change) + what to do next |
 | who writes vs reads a FILE, across processes | `zest pith trace <path>` | crosses repo/process boundaries a single call graph cannot see |
 | is the service up, and why not? | `zest rind why <service>` | one verdict line from systemd + /proc instead of a screen of `systemctl status` |
+| rename a symbol everywhere | `zest pith edit` (`rename old new`) | `sed` rewrites the word inside strings, comments and longer identifiers; the AST renames only the symbol |
+| land a change that touches several symbols/files | `zest pith edit --plan F --check '<cmd>'` | resolved to byte ranges before anything is written, then one check — and every file restored if it fails. A per-file editor leaves half a change on disk |
 
 ## Where grep/rg/find are correct — do not spend a zest call
 
@@ -76,7 +78,9 @@ line are drawn below. Same question → one tool → act.
 | ship a `.md` you just wrote | `zest grove check <file.md>` — exit 1 = you cited something that does not exist |
 | pick what to document next | `zest grove api` — the public surface ranked, undocumented first |
 | sweep for a PATTERN, not a symbol | `zest pith grep -E 'popen\(|system\('` — `--regex`/`-E` IS supported |
-| edit a function | `zest pith apply X --body-file F --check '<build/test>'` — AST byte range, auto-rollback |
+| change ANY code | `zest pith edit --plan F --check '<build/test>'` — the default way to write a change: body/decl/insert/delete/rename, any number of symbols and files, one check, all-or-nothing. Do not hand-edit by line number and do not `sed` |
+| change exactly one body | `zest pith apply X --body-file F --check '<build/test>'` — the one-op shortcut for the same engine |
+| rename anything | a `rename old new` line in the plan — never `sed -i`, which mangles strings and comments |
 
 ## Full command reference
 
@@ -105,7 +109,11 @@ zest pith trace <path>            writers vs readers of a FILE, across processes
 zest pith history|cochange <sym>  its commits · files that change with it
 zest pith bundle 'A B C'          several symbols in one pass
 zest pith verify exists|calls|writes|cite …      PROVE it — exit 1 = REFUTED
-zest pith apply <sym> --body-file F --check '<cmd>'   safe edit, auto-rollback
+zest pith apply <sym> --body-file F --check '<cmd>'   safe ONE-body edit, auto-rollback
+zest pith edit --plan F --check '<cmd>'   WRITE THE CHANGE — atomic multi-edit:
+      body <sym> / decl <sym> / insert <sym>   one op per line; new code goes in a
+      delete <sym> / rename <old> <new>        <<< … >>> block, verbatim, no escaping
+      … --dry-run to preview · --path on any op to disambiguate a name
 
 zest peel when|blame|suspects <sym>       history of its lines · owners · ranked culprits
 zest peel regress --test '<cmd>' --symbol <sym>   driverless bisect, prints the hunks
@@ -127,8 +135,12 @@ use it on common names) and `--since <ref>` (only what changed since a git ref).
 - **Never Read a whole file for one symbol** → `zest pith show <sym>`.
 - **Trust exit codes everywhere:** `0` found/healthy/clean · `1` not-found/refuted/dead ·
   `2` usage error.
-- **Edit safely:** `zest pith apply <sym> --body-file F --check "<build/test>"` — AST byte
-  range (no line drift), auto-rollback if the check fails. Never leave a broken file.
+- **Write every change through `zest pith edit`.** Not `sed`, not a line-numbered patch,
+  not one file at a time. The plan is resolved to AST byte ranges before a single byte is
+  written (so a wrong name aborts with the tree untouched), the whole change lands at
+  once, `--check "<build/test>"` runs once, and every file is restored if it fails. A
+  half-landed change is the failure mode this exists to remove. `zest pith apply <sym>
+  --body-file F` is the same engine for the one-body case.
 - **Runtime, not code:** `zest rind why <service>` — one-line verdict before editing blind.
 - **"It used to work":** `zest peel suspects <sym>` ranks the commits (seconds, no build);
   `zest peel regress --test '<cmd>' --symbol <sym>` proves it and prints the culprit's hunks.
@@ -160,7 +172,8 @@ This project ships [zest.md](zest.md). **Any structural question about code — 
 | documenting something | `zest grove doc <sym>` for the facts · `zest grove api` for what is undocumented · `zest grove check <file.md>` to prove the prose |\n\
 | when did it break? | `zest peel suspects <sym>`, then `zest peel regress --test '<cmd>'` |\n\
 | is the service up? | `zest rind why <service>` |\n\
-| editing a function | `zest pith apply <sym> --body-file F --check '<build/test>'` — auto-rollback |\n\
+| CHANGING code (any change) | `zest pith edit --plan F --check '<build/test>'` — body/decl/insert/delete/rename across any number of files, resolved to AST byte ranges before a byte is written, all-or-nothing rollback. Not `sed`, not a line-numbered patch |\n\
+| changing one body | `zest pith apply <sym> --body-file F --check '<build/test>'` — same engine, one op |\n\
 \n\
 **Where grep/rg/find are still the right tool:** files zest does not parse (shell, YAML/TOML/JSON, Markdown prose, HTML/CSS, SQL, logs, other languages), finding files by name, and non-identifier text. zest is not a general search engine — a wasted call costs a round-trip like any other.\n\
 \n\
@@ -334,7 +347,7 @@ _zest() {
     local cur prev
     cur="${COMP_WORDS[COMP_CWORD]}"
     local tools="grove magnus pith rind peel guide install completions man --help --version"
-    local pith_cmds="brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply history cochange dead reachable"
+    local pith_cmds="brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply edit history cochange dead reachable"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$tools" -- "$cur") )
         return
@@ -355,7 +368,7 @@ const ZSH: &str = r#"#compdef zest
 _zest() {
     local -a tools pith_cmds
     tools=(grove magnus pith rind peel guide install completions man)
-    pith_cmds=(brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply history cochange dead reachable)
+    pith_cmds=(brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply edit history cochange dead reachable)
     if (( CURRENT == 2 )); then
         _describe -t tools 'zest tool or symbol' tools
         return
@@ -375,7 +388,7 @@ const FISH: &str = r#"# zest fish completion.  Save as ~/.config/fish/completion
 #   zest completions fish | source
 complete -c zest -f
 complete -c zest -n '__fish_use_subcommand' -a 'grove magnus pith rind peel guide install completions man' -d 'zest tool'
-complete -c zest -n '__fish_seen_subcommand_from pith' -a 'brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply history cochange dead reachable' -d 'pith command'
+complete -c zest -n '__fish_seen_subcommand_from pith' -a 'brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply edit history cochange dead reachable' -d 'pith command'
 complete -c zest -n '__fish_seen_subcommand_from rind' -a 'why' -d 'runtime state'
 complete -c zest -n '__fish_seen_subcommand_from peel' -a 'suspects when blame regress' -d 'regression finder'
 complete -c zest -n '__fish_seen_subcommand_from grove' -a 'map doc api stale check' -d 'whole-repo tool'

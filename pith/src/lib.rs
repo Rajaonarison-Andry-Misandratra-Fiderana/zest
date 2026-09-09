@@ -3,6 +3,7 @@
 
 pub mod cache;
 pub mod cli;
+pub mod edit;
 pub mod lang;
 pub mod model;
 pub mod output;
