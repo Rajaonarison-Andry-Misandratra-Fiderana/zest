@@ -47,6 +47,7 @@ line are drawn below. Same question → one tool → act.
 | what IS this codebase? | `zest grove map` | shape, module graph + cycles, load-bearing symbols, churn, dead code, RISK, and the build/test/run commands — one board |
 | do the docs still tell the truth? | `zest grove check <f.md>` · `zest grove stale` · `zest grove api` | every backticked symbol and `path:line` proved against the tree — exit 1 = the docs lie |
 | everything about one symbol at once | `zest <symbol>` | one board (sig, callers, callees, blast, tested?, wiring, last change) + what to do next |
+| **everything needed to CHANGE one symbol** | `zest pith ctx <sym>` | body + every helper's signature and doc + every caller + blast, in one call instead of five |
 | who writes vs reads a FILE, across processes | `zest pith trace <path>` | crosses repo/process boundaries a single call graph cannot see |
 | is the service up, and why not? | `zest rind why <service>` | one verdict line from systemd + /proc instead of a screen of `systemctl status` |
 | rename a symbol everywhere | `zest pith edit` (`rename old new`) | `sed` rewrites the word inside strings, comments and longer identifiers; the AST renames only the symbol |
@@ -106,6 +107,8 @@ zest grove check [file.md …]      prove the docs against the code — exit 1 =
 zest pith at <file>:<line>        WHICH SYMBOL owns this line (`at -` = scrape a traceback)
 zest pith outline <file|dir>      the skeleton: every definition, its span, its signature
 zest pith read <file>[:A-B]       the file's own bytes, line-numbered — whole or ranged
+zest pith ctx <sym>               EVERYTHING needed to change it: body + every helper's
+                                  signature + every caller + blast, in ONE call
 zest pith defs|sig|show <sym>     definition site · signature+doc · verbatim body
 zest pith callers|calls|callees <sym>     who calls it · its call sites · what it calls
 zest pith refs|reads|writes <sym>         all references · consumers · mutators

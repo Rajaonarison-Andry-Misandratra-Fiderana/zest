@@ -202,6 +202,10 @@ frame straight in.
 **Locate / extract**
 
 ```
+zest pith ctx     <sym>          EVERYTHING needed to CHANGE it: the body, plus the
+                                 signature and doc of every helper it calls, plus every
+                                 caller, plus the blast radius. The five round-trips
+                                 (`show`, then a `sig` per callee) collapsed into one.
 zest pith brief   <sym>          ONE-CALL dossier: sig+doc, calls, callers, blast, tests
 zest pith defs    <name>         where a symbol is defined
 zest pith sig     <name>         signature + doc-comment only (never the body)

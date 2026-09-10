@@ -39,6 +39,8 @@ COMMANDS
     at     <file>:<line> which symbol owns this line? (compiler error / traceback →
                          symbol; takes several sites at once, so a whole trace is 1 call.
                          `at -` scrapes the sites out of a panic/traceback on stdin)
+    ctx    <sym>         EVERYTHING needed to change it, in one call: the body, the
+                         signature+doc of every helper it calls, every caller, blast
     bundle "A B C"       show several symbols in one pass (codegraph-style bundle)
     dispatch <fn>        sites where fn is used as a VALUE (callback wiring, ops tables)
     path   <from> <to>   shortest direct-call chain from one function to another
@@ -264,13 +266,20 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
-    if matches!(cmd_name.as_str(), "verify" | "apply" | "edit" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace" | "big" | "long" | "changed" | "diff" | "tests" | "covers") {
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "edit" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace" | "big" | "long" | "changed" | "diff" | "tests" | "covers" | "ctx" | "context") {
         let pairs = walk::collect_pairs(Path::new("."), &opts);
         let code = match cmd_name.as_str() {
             "symbols" | "sym" => match positional.first() {
                 Some(sub) => verbs::run_symbols(&pairs, sub, &opts),
                 None => {
                     eprintln!("pith symbols <substr>");
+                    2
+                }
+            },
+            "ctx" | "context" => match positional.first() {
+                Some(sym) => read::run_ctx(&pairs, sym, &opts),
+                None => {
+                    eprintln!("pith ctx <symbol>");
                     2
                 }
             },

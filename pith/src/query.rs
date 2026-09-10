@@ -1683,6 +1683,21 @@ impl Graph {
         v
     }
 
+    /// Like `callees`, but each callee is the node KEY rather than its display name, so
+    /// the caller can ask `def_site` about the definition that was actually resolved —
+    /// which of two `parse`s this call reaches, not merely that it calls "a parse".
+    pub fn callees_keyed(&self, name: &str) -> Vec<(String, String, usize)> {
+        let mut v: Vec<(String, String, usize)> = self
+            .keys_for(name)
+            .into_iter()
+            .filter_map(|k| self.edges.get(k))
+            .flat_map(|m| m.iter().map(|(k, (p, l))| (k.clone(), p.clone(), *l)))
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
     /// Functions that call `name` directly, as (caller, path, call-site line).
     pub fn callers(&self, name: &str) -> Vec<(String, String, usize)> {
         let mut v: Vec<(String, String, usize)> = Vec::new();

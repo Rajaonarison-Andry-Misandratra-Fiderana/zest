@@ -353,3 +353,164 @@ fn scrape_sites(text: &str) -> Vec<String> {
     }
     out
 }
+
+/// `ctx <sym>` — everything needed to CHANGE this symbol, in one call.
+///
+/// The other read verbs each answer one question. Editing a function needs several at
+/// once: its body, the signature of every helper it calls (so the new code calls them
+/// correctly), and the shape of every caller (so the change does not break them). That
+/// was five or six round-trips — `show`, then a `sig` per callee — and the model spent
+/// them guessing which ones it would need.
+///
+/// Costs one graph build plus a parse of the handful of files the neighbours live in,
+/// not a second sweep of the tree.
+pub fn run_ctx(pairs: &[(String, String, Lang)], sym: &str, opts: &Opts) -> i32 {
+    let g = query::build_graph(pairs);
+    crate::verbs::note_homonyms(&g, sym, opts);
+    let home = match g.def_site(sym) {
+        Some((p, l)) => (p.clone(), *l),
+        None => {
+            eprintln!("pith ctx: no definition of '{}' — check the name with `pith symbols {}`", sym, sym);
+            return 1;
+        }
+    };
+
+    // Definitions of the files this symbol's neighbourhood lives in, parsed once each and
+    // indexed by (path, line) — the coordinate the graph already speaks in.
+    let mut want: Vec<String> = vec![home.0.clone()];
+    let callees = g.callees_keyed(sym);
+    let callers = g.callers(sym);
+    for (k, _, _) in &callees {
+        if let Some((p, _)) = g.def_site(k) {
+            want.push(p.clone());
+        }
+    }
+    for (n, _, _) in &callers {
+        if let Some((p, _)) = g.def_site(n) {
+            want.push(p.clone());
+        }
+    }
+    want.sort();
+    want.dedup();
+    let mut at: std::collections::HashMap<(String, usize), query::FileDef> = std::collections::HashMap::new();
+    for path in &want {
+        let (src, lang) = match pairs.iter().find(|(p, _, _)| p == path) {
+            Some((_, s, l)) => (s.as_str(), *l),
+            None => continue,
+        };
+        for d in query::file_defs(src, lang) {
+            at.insert((path.clone(), d.line), d);
+        }
+    }
+
+    // `--json` is the whole contract for a tool driving pith rather than a person
+    // reading it: one object with the body and both neighbour lists, no parsing of the
+    // section headers above.
+    if opts.json {
+        let body = at
+            .get(&home)
+            .and_then(|d| {
+                pairs.iter().find(|(p, _, _)| *p == home.0).map(|(_, src, _)| {
+                    let lines: Vec<&str> = src.lines().collect();
+                    lines[d.line - 1..d.end_line.min(lines.len())].join("\n")
+                })
+            })
+            .unwrap_or_default();
+        let one = |d: &query::FileDef, path: &str| {
+            format!(
+                r#"{{"name":{},"at":{},"sig":{},"doc":{}}}"#,
+                jstr(&d.name),
+                jstr(&format!("{}:{}", path, d.line)),
+                jstr(&d.sig),
+                d.doc.as_deref().map(jstr).unwrap_or_else(|| "null".into())
+            )
+        };
+        let calls: Vec<String> = callees
+            .iter()
+            .filter_map(|(k, _, _)| g.def_site(k).map(|(p, l)| (p, l)))
+            .filter_map(|(p, l)| at.get(&(p.clone(), *l)).map(|d| one(d, p)))
+            .collect();
+        let by: Vec<String> = callers
+            .iter()
+            .map(|(n, p, l)| {
+                format!(r#"{{"name":{},"site":{}}}"#, jstr(n), jstr(&format!("{}:{}", p, l)))
+            })
+            .collect();
+        let (reach, covered) = g.impact(sym);
+        println!(
+            r#"{{"symbol":{},"at":{},"body":{},"calls":[{}],"called_by":[{}],"reached_by":{},"tested":{}}}"#,
+            jstr(sym),
+            jstr(&format!("{}:{}", home.0, home.1)),
+            jstr(&body),
+            calls.join(","),
+            by.join(","),
+            reach.len(),
+            covered
+        );
+        return 0;
+    }
+
+    if let Some(d) = at.get(&home) {
+        println!("── {} ── {}:{}-{}", sym, home.0, d.line, d.end_line);
+        if let Some((_, src, _)) = pairs.iter().find(|(p, _, _)| *p == home.0) {
+            let lines: Vec<&str> = src.lines().collect();
+            for i in d.line..=d.end_line.min(lines.len()) {
+                println!("{}\t{}", i, lines[i - 1]);
+            }
+        }
+    } else {
+        println!("── {} ── {}:{}", sym, home.0, home.1);
+    }
+
+    // Only callees this project defines: a signature is the useful half, and `printf` has
+    // none to give here. Nearest-by-path first, because resolution is by name — a helper
+    // in the same module is a real call, a same-named method on a `Vec` two crates away
+    // is a coincidence, and this ordering puts the coincidences last.
+    let mut known: Vec<(usize, &query::FileDef, &str)> = callees
+        .iter()
+        .filter_map(|(k, _, _)| g.def_site(k).map(|(p, l)| (p, l)))
+        .filter_map(|(p, l)| at.get(&(p.clone(), *l)).map(|d| (shared_prefix(p, &home.0), d, p.as_str())))
+        .collect();
+    known.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    known.dedup_by(|a, b| a.1.name == b.1.name && a.2 == b.2);
+    if !known.is_empty() {
+        println!("\n── calls ── {} of them defined here", known.len());
+        for (_, d, path) in known.iter().take(opts.budget) {
+            println!("  {}:{}  {}", path, d.line, d.sig);
+            if let Some(doc) = &d.doc {
+                println!("      {}", doc);
+            }
+        }
+        if known.len() > opts.budget {
+            println!("  … +{} more (raise --budget)", known.len() - opts.budget);
+        }
+    }
+
+    if !callers.is_empty() {
+        println!("\n── called by ── {}", callers.len());
+        for (name, p, l) in callers.iter().take(opts.budget) {
+            let sig = g
+                .def_site(name)
+                .and_then(|(dp, dl)| at.get(&(dp.clone(), *dl)))
+                .map(|d| d.sig.as_str())
+                .unwrap_or("");
+            println!("  {}:{}  in {}   {}", p, l, name, sig);
+        }
+        if callers.len() > opts.budget {
+            println!("  … +{} more (raise --budget)", callers.len() - opts.budget);
+        }
+    }
+
+    let (reach, covered) = g.impact(sym);
+    println!(
+        "\n── blast ── {} function(s) reach it · {}",
+        reach.len(),
+        if covered { "covered by a test (`pith tests` names them)" } else { "NO covering test" }
+    );
+    0
+}
+
+/// Leading path components two files share — how close they sit in the tree.
+fn shared_prefix(a: &str, b: &str) -> usize {
+    a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count()
+}

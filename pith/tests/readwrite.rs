@@ -254,3 +254,29 @@ fn the_walk_skips_what_no_project_owns() {
     assert!(!t.contains("generated_thing"), ".gitignore must apply outside a repo too: {}", t);
     assert!(stdout(&run(&d, &["symbols", "mine"])).contains("mine"), "and the real source is still found");
 }
+
+#[test]
+fn ctx_gives_the_body_its_helpers_and_its_callers_in_one_call() {
+    let d = repo("ctx");
+    fs::write(
+        d.join("src/m.rs"),
+        "/// Adds two numbers.\npub fn add(a: i32, b: i32) -> i32 {\n    scale(a) + b\n}\n\n\
+         /// Doubles it.\nfn scale(n: i32) -> i32 {\n    n * 2\n}\n\n\
+         fn caller() -> i32 {\n    add(1, 2)\n}\n",
+    )
+    .unwrap();
+    let o = run(&d, &["ctx", "add"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let t = stdout(&o);
+    assert!(t.contains("scale(a) + b"), "the body is there: {}", t);
+    // The point of the verb: the helper's SIGNATURE, without a second round-trip.
+    assert!(t.contains("fn scale(n: i32) -> i32"), "the helper's signature: {}", t);
+    assert!(t.contains("Doubles it."), "and its doc: {}", t);
+    assert!(t.contains("in caller"), "and who would break: {}", t);
+
+    let j = stdout(&run(&d, &["ctx", "add", "--json"]));
+    assert!(j.starts_with('{') && j.contains("\"calls\""), "json is one object: {}", j);
+    assert!(j.contains("\"name\":\"scale\""), "with the helper named: {}", j);
+
+    assert_eq!(run(&d, &["ctx", "no_such_fn"]).status.code(), Some(1));
+}
