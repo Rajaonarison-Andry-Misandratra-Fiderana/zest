@@ -335,8 +335,14 @@ $ zest pith edit --plan plan.txt --check "make -s test"
 applied + verified: 6 edit(s) across 2 file(s) (check `make -s test` passed)
 ```
 
+Every spliced file is re-parsed before anything is written, and a plan that would ADD a
+syntax error is refused with the tree untouched — an unbalanced brace never reaches disk,
+`--check` or no `--check`. (A file that was already unparseable does not block an edit;
+only making it worse does.)
+
 Exit `0` = landed and verified · `1` = the check failed, **every file restored** ·
-`2` = the plan did not resolve (unknown, ambiguous or overlapping), nothing written.
+`2` = the plan did not resolve (unknown, ambiguous, overlapping, or would not parse),
+nothing written.
 A rename site that falls inside a body this same plan replaces is dropped, not
 refused — the new text is authoritative. The whole plan costs one parse, so a
 twenty-op change is as fast as a one-op change.

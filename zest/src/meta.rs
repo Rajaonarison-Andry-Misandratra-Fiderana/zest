@@ -51,7 +51,7 @@ line are drawn below. Same question → one tool → act.
 | who writes vs reads a FILE, across processes | `zest pith trace <path>` | crosses repo/process boundaries a single call graph cannot see |
 | is the service up, and why not? | `zest rind why <service>` | one verdict line from systemd + /proc instead of a screen of `systemctl status` |
 | rename a symbol everywhere | `zest pith edit` (`rename old new`) | `sed` rewrites the word inside strings, comments and longer identifiers; the AST renames only the symbol |
-| land a change that touches several symbols/files | `zest pith edit --plan F --check '<cmd>'` | resolved to byte ranges before anything is written, then one check — and every file restored if it fails. A per-file editor leaves half a change on disk |
+| land a change that touches several symbols/files | `zest pith edit --plan F --check '<cmd>'` | resolved to byte ranges before anything is written, re-parsed so a syntax error never reaches disk, then one check — and every file restored if it fails. A per-file editor leaves half a change on disk |
 
 ## Where grep/rg/find are correct — do not spend a zest call
 

@@ -160,12 +160,14 @@ fn apply_lands_when_check_passes() {
 #[test]
 fn apply_rolls_back_when_check_fails() {
     let d = repo("fail");
-    fs::write(d.join("body.txt"), "{\n    return a + b oops;\n}").unwrap();
+    // Valid syntax, invalid program: the syntax gate must let this through so the
+    // ROLLBACK path is what is being tested, not the gate in front of it.
+    fs::write(d.join("body.txt"), "{\n    return a + nosuchvar;\n}").unwrap();
     let out = run(&d, &["apply", "add", "--body-file", "body.txt", "--check", "gcc -c m.c -o /dev/null"]);
     assert_eq!(out.status.code(), Some(1), "failing check must fail");
     let m = fs::read_to_string(d.join("m.c")).unwrap();
     assert!(m.contains("a - b"), "file must be rolled back to the original");
-    assert!(!m.contains("oops"), "no broken text left behind");
+    assert!(!m.contains("nosuchvar"), "no broken text left behind");
 }
 
 #[test]
@@ -243,7 +245,8 @@ fn edit_rolls_back_every_file_when_the_check_fails() {
     let before = (fs::read_to_string(d.join("lib.c")).unwrap(), fs::read_to_string(d.join("main.c")).unwrap());
     fs::write(
         d.join("plan.txt"),
-        "body add\n<<<\n{\n    return a + b oops;\n}\n>>>\nrename add plus\n",
+        // Parses, does not compile — see the note in apply_rolls_back_when_check_fails.
+        "body add\n<<<\n{\n    return a + nosuchvar;\n}\n>>>\nrename add plus\n",
     )
     .unwrap();
     let out = run(&d, &["edit", "--plan", "plan.txt", "--check", "cc -fsyntax-only lib.c main.c"]);

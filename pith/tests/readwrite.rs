@@ -280,3 +280,24 @@ fn ctx_gives_the_body_its_helpers_and_its_callers_in_one_call() {
 
     assert_eq!(run(&d, &["ctx", "no_such_fn"]).status.code(), Some(1));
 }
+
+#[test]
+fn an_edit_that_does_not_parse_is_refused_before_anything_is_written() {
+    let d = repo("syntax");
+    fs::write(d.join("plan.txt"), "body add\n<<<\n{\n    let x = 1;\n>>>\n").unwrap();
+    let o = run(&d, &["edit", "--plan", "plan.txt"]);
+    assert_eq!(o.status.code(), Some(2), "an unbalanced body is a refusal, not a write");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("does not parse"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(fs::read_to_string(d.join("src/m.rs")).unwrap(), SRC, "the tree is untouched");
+
+    // …and `apply` gates the same way, since it is the same hazard through another door.
+    fs::write(d.join("body.txt"), "{\n    let x = 1;\n").unwrap();
+    let o = run(&d, &["apply", "add", "--body-file", "body.txt"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(fs::read_to_string(d.join("src/m.rs")).unwrap(), SRC);
+
+    // A valid edit still lands — the gate must not be a blanket refusal.
+    fs::write(d.join("ok.txt"), "body add\n<<<\n{\n    a + b + 1\n}\n>>>\n").unwrap();
+    assert!(run(&d, &["edit", "--plan", "ok.txt"]).status.success());
+    assert!(fs::read_to_string(d.join("src/m.rs")).unwrap().contains("a + b + 1"));
+}

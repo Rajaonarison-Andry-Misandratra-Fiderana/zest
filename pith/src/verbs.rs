@@ -264,6 +264,19 @@ pub fn run_apply(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     }
     let spliced = format!("{}{}{}", &orig[..span.0], newtext, &orig[span.1..]);
 
+    // Same syntax gate as `edit`: a body with an unbalanced brace writes as happily as a
+    // correct one, and without a `--check` nothing would ever catch it.
+    if let Some(lang) = crate::lang::Lang::from_path(std::path::Path::new(&loc.path)) {
+        let (was, now) = (query::parse_errors(&orig, lang), query::parse_errors(&spliced, lang));
+        if now > was {
+            eprintln!(
+                "pith apply: the result does not parse ({} syntax error(s), was {}) — check the braces (nothing written)",
+                now, was
+            );
+            return 2;
+        }
+    }
+
     if opts.dry_run {
         println!("# dry-run: {} {} at {}:{}", if opts.use_decl { "definition" } else { "body" }, sym, loc.path, loc.start_line);
         println!("--- current ---\n{}", &orig[span.0..span.1]);

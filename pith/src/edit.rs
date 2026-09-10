@@ -498,6 +498,22 @@ pub fn plan_changes(pairs: &Files, plan_src: &str, scope: Option<&str>) -> Resul
         };
         let labels: Vec<String> = edits.iter().map(|e| e.what.clone()).collect();
         let after = splice_file(&before, edits, path)?;
+        // Syntax gate. New source arrives verbatim from the plan, so an unbalanced brace
+        // lands as happily as a correct one and is only caught later, at the compiler —
+        // or never, when no `--check` was asked for. Refusing here costs one parse per
+        // touched file and keeps the tree untouched, which is the whole promise.
+        if let Some(lang) = Lang::from_path(std::path::Path::new(path)) {
+            let (was, now) = (query::parse_errors(&before, lang), query::parse_errors(&after, lang));
+            if now > was {
+                return Err(format!(
+                    "{}: the result does not parse ({} syntax error(s), was {}) — check the braces in [{}]",
+                    path,
+                    now,
+                    was,
+                    labels.join(", ")
+                ));
+            }
+        }
         out.push(FileChange { path: path.to_string(), before, after, edits: labels, created });
     }
     Ok(out)

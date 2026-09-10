@@ -127,8 +127,10 @@ EDIT PLAN (for `edit`)
     failed plan leaves nothing behind at all.
 
     Every op is resolved to a byte range BEFORE anything is written: an unknown or
-    ambiguous name aborts the plan with nothing touched. Then all files are spliced,
-    `--check` runs ONCE, and a failure restores every one of them.
+    ambiguous name aborts the plan with nothing touched. Every spliced file is then
+    re-parsed, and a plan that would ADD a syntax error is refused with the tree still
+    untouched — so an unbalanced brace never reaches disk, `--check` or no `--check`.
+    Then all files are written, `--check` runs ONCE, and a failure restores every one.
 
         $ cat plan.txt
         body add

@@ -2027,3 +2027,39 @@ pub fn file_defs(src: &str, lang: Lang) -> Vec<FileDef> {
     out.sort_by_key(|d| (d.line, d.end_line));
     out
 }
+
+/// How many ERROR / MISSING nodes the parser finds in `src`.
+///
+/// The gate `edit` needs: a body spliced in with an unbalanced brace produces a file
+/// that still writes fine and only fails much later, at the compiler — or never, if no
+/// `--check` was given. Counting rather than asking `has_error()` means a file that was
+/// already unparseable (a template dialect, a macro the grammar cannot see) does not
+/// block an edit; only an edit that makes things WORSE is refused.
+pub fn parse_errors(src: &str, lang: Lang) -> usize {
+    let tree = match parse_with(lang, src) {
+        Some(t) => t,
+        None => return 0,
+    };
+    let mut n = 0usize;
+    let mut cur = tree.root_node().walk();
+    let mut down = true;
+    loop {
+        if down {
+            let node = cur.node();
+            if node.is_error() || node.is_missing() {
+                n += 1;
+            }
+        }
+        if down && cur.goto_first_child() {
+            continue;
+        }
+        if cur.goto_next_sibling() {
+            down = true;
+            continue;
+        }
+        if !cur.goto_parent() {
+            return n;
+        }
+        down = false;
+    }
+}
