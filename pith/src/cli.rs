@@ -128,7 +128,10 @@ EDIT PLAN (for `edit`)
         prepend <path>        splice at the top — where a `use` / `import` goes
         append  <path>        splice at the end
         lines   <path>:A-B    replace lines A..B verbatim (the escape hatch: a match
-                              arm, a table entry, a YAML key — any file, parsed or not)
+                              arm, a table entry, a YAML key — any file, parsed or not).
+                              Add `--expect <text>` to anchor it: the edit is refused
+                              unless line A still contains that text, which is what
+                              stops a stale line number from landing somewhere else
 
     A rolled-back `create` deletes the file and the directories it had to make, so a
     failed plan leaves nothing behind at all.

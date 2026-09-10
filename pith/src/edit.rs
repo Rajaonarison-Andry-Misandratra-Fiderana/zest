@@ -45,10 +45,11 @@ enum Op {
     /// explicit line range. The escape hatch for everything the AST cannot name — a
     /// `use` line, a match arm, a table entry, a `Cargo.toml` — kept inside the same
     /// all-or-nothing transaction as the symbol ops.
-    Patch { path: String, at: Where, text: String },
+    Patch { path: String, at: Where, text: String, expect: Option<String> },
 }
 
 /// Where a path-addressed patch lands.
+#[derive(Clone)]
 enum Where {
     Start,
     End,
@@ -73,19 +74,25 @@ impl Splice {
 
 // ── plan parsing ────────────────────────────────────────────────────────────
 
-/// Pull `--path P` out of a header line's words, leaving the positional ones.
-fn take_scope(words: Vec<&str>) -> (Vec<String>, Option<String>) {
+/// Pull `--path P` and `--expect <text…>` out of a header line's words, leaving the
+/// positional ones. `--expect` takes the REST of the line, because the text it anchors
+/// on is source and source has spaces in it.
+fn take_scope(words: Vec<&str>) -> (Vec<String>, Option<String>, Option<String>) {
     let mut pos = Vec::new();
     let mut scope = None;
+    let mut expect = None;
     let mut it = words.into_iter();
     while let Some(w) = it.next() {
-        if w == "--path" {
-            scope = it.next().map(|s| s.to_string());
-        } else {
-            pos.push(w.to_string());
+        match w {
+            "--path" => scope = it.next().map(|s| s.to_string()),
+            "--expect" => {
+                let rest: Vec<&str> = it.by_ref().collect();
+                expect = Some(rest.join(" "));
+            }
+            _ => pos.push(w.to_string()),
         }
     }
-    (pos, scope)
+    (pos, scope, expect)
 }
 
 /// Read the `<<< … >>>` block that follows an op header. The delimiters must be alone
@@ -122,7 +129,7 @@ fn parse_plan(src: &str) -> Result<Vec<Op>, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (pos, scope) = take_scope(line.split_whitespace().collect());
+        let (pos, scope, expect) = take_scope(line.split_whitespace().collect());
         let op = pos.first().map(|s| s.as_str()).unwrap_or("");
         let need = |k: usize| -> Result<(), String> {
             if pos.len() == k {
@@ -148,13 +155,13 @@ fn parse_plan(src: &str) -> Result<Vec<Op>, String> {
                 let text = take_block(&mut lines, op, n)?;
                 ops.push(match op {
                     "create" => Op::Create { path: target, text },
-                    "append" => Op::Patch { path: target, at: Where::End, text },
-                    "prepend" => Op::Patch { path: target, at: Where::Start, text },
+                    "append" => Op::Patch { path: target, at: Where::End, text, expect: None },
+                    "prepend" => Op::Patch { path: target, at: Where::Start, text, expect: None },
                     _ => {
                         let (path, range) = split_range(&target).ok_or_else(|| {
                             format!("line {}: `lines` needs <file>:A-B (or <file>:A), got `{}`", n, target)
                         })?;
-                        Op::Patch { path, at: Where::Lines(range.0, range.1), text }
+                        Op::Patch { path, at: Where::Lines(range.0, range.1), text, expect }
                     }
                 });
             }
@@ -403,7 +410,7 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
                 body.push('\n');
                 out.push(Splice { path: path.clone(), start: 0, end: 0, text: body, what: format!("create {}", path), create: true });
             }
-            Op::Patch { path, at, text } => {
+            Op::Patch { path, at, text, expect } => {
                 let cur = std::fs::read_to_string(path)
                     .map_err(|e| format!("cannot read {}: {} (use `create` for a new file)", path, e))?;
                 let (start, end, body, label) = match at {
@@ -414,6 +421,20 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
                     }
                     Where::Lines(a, b) => {
                         let (s, e) = line_span(&cur, *a, *b).map_err(|m| format!("{}: {}", path, m))?;
+                        // A line number goes stale the moment anything above it moves, and
+                        // for a file no grammar parses the syntax gate cannot catch where
+                        // it landed. `--expect` is the anchor: name something on the first
+                        // line and a drifted range is refused instead of silently
+                        // overwriting whatever now lives there.
+                        if let Some(want) = expect {
+                            let got = cur[s..e].lines().next().unwrap_or("");
+                            if !got.contains(want.trim()) {
+                                return Err(format!(
+                                    "{}:{} does not contain `{}` — it is `{}`. The range has drifted; re-read before patching",
+                                    path, a, want.trim(), got.trim()
+                                ));
+                            }
+                        }
                         let t = text.trim_end();
                         let body = if t.is_empty() { String::new() } else { format!("{}\n", t) };
                         (s, e, body, format!("lines {}:{}-{}", path, a, b))

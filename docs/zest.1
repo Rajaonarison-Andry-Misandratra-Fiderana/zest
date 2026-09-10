@@ -129,19 +129,20 @@ scopes back down.
 .SH THE LOOP
 .nf
 0. NEW REPO     zest grove map           \(-> what IS this codebase, one board
-1. FIRST LOOK   zest <symbol>            \(-> the decision board, then act
-2. locate       zest pith <cmd> <name>   one narrow question, one tool
-3. prove        zest pith verify \&...      exit 1 = REFUTED = you are wrong
-3b. read        zest <file>:<line>       which symbol owns it (zest <file> = the skeleton)
-4. edit         zest pith ctx <sym>      everything the change needs, in one call, then
-                zest pith edit \-\-plan F   the whole change at once: by symbol (body/
+1. a LINE       zest <file>:<line>       which symbol owns it (zest <file> = the skeleton;
+                                         `zest pith at \-` reads a whole traceback)
+2. FIRST LOOK   zest <symbol>            \(-> the decision board, then act
+3. locate       zest pith <cmd> <name>   one narrow question, one tool
+4. prove        zest pith verify \&...      exit 1 = REFUTED = you are wrong
+5. before edit  zest pith ctx <sym>      body + every helper's signature + every caller
+6. edit         zest pith edit \-\-plan F   the whole change at once: by symbol (body/
                                          decl/insert/delete/move/rename) and by path
-                                         (create/prepend/append/lines), one check,
+                                         (create/prepend/append/lines), one check, and
                                          every file rolled back if it fails
-4b. review      zest pith changed        the symbols you touched + their coverage
-5. runtime      zest rind why <service>  fix the process first if it is dead
-6. since when   zest peel suspects <sym>  "it used to work" is a git question
-7. document     zest grove doc <sym>     \(-> write it, then zest grove check <f.md>
+7. review       zest pith changed        the symbols you touched + their coverage
+8. runtime      zest rind why <service>  fix the process first if it is dead
+9. since when   zest peel suspects <sym>  "it used to work" is a git question
+10. document    zest grove doc <sym>     \(-> write it, then zest grove check <f.md>
 .fi
 .SH EXIT STATUS
 .TP

@@ -389,3 +389,23 @@ fn path_on_changed_filters_the_report_not_the_blast_radius() {
     assert!(!t.contains("a_test"), "and not the other file's: {}", t);
     assert!(!t.contains("0 reach it"), "reach is measured against everything: {}", t);
 }
+
+#[test]
+fn expect_anchors_a_line_range_against_drift() {
+    let d = repo("expect");
+    fs::write(d.join("notes.md"), "alpha\nbeta\ngamma\n").unwrap();
+
+    // The anchor holds: the edit lands.
+    fs::write(d.join("ok.txt"), "lines notes.md:2-2 --expect beta\n<<<\nBETA\n>>>\n").unwrap();
+    assert!(run(&d, &["edit", "--plan", "ok.txt"]).status.success());
+    assert_eq!(fs::read_to_string(d.join("notes.md")).unwrap(), "alpha\nBETA\ngamma\n");
+
+    // The anchor does not hold: a stale line number must be an error, not a silent
+    // overwrite of whatever now lives there. This file has no grammar, so the syntax
+    // gate cannot catch it — the anchor is the only guard.
+    fs::write(d.join("bad.txt"), "lines notes.md:2-2 --expect beta\n<<<\nWRONG\n>>>\n").unwrap();
+    let o = run(&d, &["edit", "--plan", "bad.txt"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("drifted"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(fs::read_to_string(d.join("notes.md")).unwrap(), "alpha\nBETA\ngamma\n", "nothing written");
+}

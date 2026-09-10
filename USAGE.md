@@ -79,46 +79,51 @@ question.
    load-bearing symbols, what churns, what is dead, and **RISK** — the functions that
    are big AND widely reached AND covered by no test. Skip this step only if you
    already know the codebase.
-0b. **YOU HAVE A LINE, NOT A NAME — `zest <file>:<line>`.** A compiler error, a panic
+1. **YOU HAVE A LINE, NOT A NAME — `zest <file>:<line>`.** A compiler error, a panic
    frame, a profiler sample and a diff hunk all speak in `file:line`; every other verb
    speaks in symbols. This is the bridge: it names the definition that owns the line,
    with the enclosing chain and a window of code. Pipe the whole failure in and get
    every frame at once: `cargo test 2>&1 | zest pith at -`. And `zest <file>` (no line)
    is the file's skeleton — every definition, its span, its signature — which is what to
    run instead of reading two thousand lines.
-1. **FIRST LOOK — `zest magnus <symbol>`.** ONE call = a mind-map (signature + doc,
+2. **FIRST LOOK — `zest magnus <symbol>`.** ONE call = a mind-map (signature + doc,
    callees, callers, blast radius, tested?, last commit, callback wiring, runtime
    state) **plus DECIDE hints** that turn each fact into the next action. Read the
    board, decide, act — stop over-analysing.
-2. **Locate / understand / extract — `zest pith …`** (below). One narrow question →
+3. **Locate / understand / extract — `zest pith …`** (below). One narrow question →
    one tool → the minimum verifiable answer.
-3. **Prove before you cite — `zest pith verify …`.** Exit 1 = REFUTED = you are wrong.
+4. **Prove before you cite — `zest pith verify …`.** Exit 1 = REFUTED = you are wrong.
    Fix your claim; do not ship it.
-4. **Write the change — `zest pith edit --plan F --check '<cmd>'`.** One plan, every op
-   the change needs (rewrite a body, replace a definition, insert a new function, delete
-   a dead one, rename a symbol repo-wide), across as many files as it takes. Resolved to
-   AST byte ranges *before* anything is written, so a wrong name aborts with the tree
-   untouched; then it all lands at once, the check runs once, and every file is restored
-   if it fails. Ops come in two families — **by symbol** (`body`, `decl`, `insert`,
-   `delete`, `move <sym> <path>`, `rename`) and **by path** (`create`, `prepend`,
-   `append`, `lines <path>:A-B`) — so a change that needs a new module, an import line
-   or a config key lands inside the same transaction instead of beside it. `lines` works
-   on any file, parsed or not; a rolled-back `create` deletes the file and the
-   directories it had to make. `zest pith apply <sym> --body-file F` is the one-body
-   shortcut. Never `sed -i`, never a line-numbered patch.
-4b. **REVIEW YOUR OWN CHANGE — `zest pith changed`.** git reports line hunks; this
+5. **About to change it — `zest pith ctx <symbol>`.** The body, the signature and doc
+   of every helper it calls, the types its own signature names, every caller, and the
+   blast radius — in one call, because editing a function needs all of that at once and
+   guessing which parts you will need costs five round-trips.
+6. **Write the change — `zest pith edit --plan F --check '<cmd>'`.** One plan, every op
+   the change needs, across as many files as it takes. Resolved to AST byte ranges
+   *before* anything is written, so a wrong name aborts with the tree untouched; every
+   spliced file is re-parsed, so a plan that would add a syntax error is refused the same
+   way; then it all lands at once, the check runs once, and every file is restored if it
+   fails. Ops come in two families — **by symbol** (`body`, `decl`, `insert`, `delete`,
+   `move <sym> <path>`, `rename`) and **by path** (`create`, `prepend`, `append`,
+   `lines <path>:A-B`) — so a change that needs a new module, an import line or a config
+   key lands inside the same transaction instead of beside it. `lines` works on any file,
+   parsed or not; a rolled-back `create` deletes the file and the directories it had to
+   make. `zest pith apply <sym> --body-file F` is the one-body shortcut, and a one-line
+   plan can go straight in: `echo 'rename old new' | zest pith edit --plan -`. Never
+   `sed -i`, never a line-numbered patch.
+7. **REVIEW YOUR OWN CHANGE — `zest pith changed`.** git reports line hunks; this
    reports the SYMBOLS they land in, each with how many functions reach it and whether
    any test does. `zest pith tests <sym>` then names the covering tests — something you
    can actually run — instead of a yes/no.
-5. **Runtime, not code — `zest rind why <service>`.** If magnus flags a service FAILED,
+8. **Runtime, not code — `zest rind why <service>`.** If magnus flags a service FAILED,
    fix the _process_ first; don't edit code blind.
-6. **Writing docs — `zest grove doc <symbol>`, then `zest grove check <file.md>`.**
+9. **Writing docs — `zest grove doc <symbol>`, then `zest grove check <file.md>`.**
    `doc` gathers the facts (full signature, the whole doc block, parameters, what it
    writes and reads, REAL call sites as usage examples, covering tests, last commit)
    and generates no prose — you write that. `check` then proves it: every backticked
    symbol must exist, every `path:line` must resolve. **Exit 1 = your documentation
    lies.** Run it before shipping any `.md`.
-7. **It USED to work — `zest peel suspects <symbol>`.** A regression is a time
+10. **It USED to work — `zest peel suspects <symbol>`.** A regression is a time
    question, not a code question. peel ranks the recent commits against the symbol
    and its callers in seconds, and `zest peel regress --test '<cmd>'` proves the
    winner by bisecting — driverless, it finds its own known-good commit.
@@ -313,6 +318,16 @@ create  <path>        write a NEW file                      (block)
 prepend <path>        splice at the top — where a `use` / `import` goes   (block)
 append  <path>        splice at the end                     (block)
 lines   <path>:A-B    replace lines A..B verbatim           (block)
+```
+
+Add `--expect <text>` to a `lines` op and the edit is refused unless line A still
+contains that text. A line number goes stale the moment anything above it moves, and
+for a file no grammar parses the syntax gate cannot tell where the patch landed — so
+this is the anchor that turns a silent mis-write into an error:
+
+```
+pith edit: docs/zest.1:130 does not contain `0. NEW REPO` — it is `.nf`.
+           The range has drifted; re-read before patching (nothing written)
 ```
 
 `lines` is the escape hatch and works on **any** file, parsed or not, so a config change
