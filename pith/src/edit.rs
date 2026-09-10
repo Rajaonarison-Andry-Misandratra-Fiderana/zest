@@ -378,10 +378,22 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
                     .ok_or_else(|| format!("stale parse on {} — re-run", d.path))?
                     .to_string();
                 out.push(Splice::at(&d.path, start, d.end_byte, String::new(), format!("move {} out of {}", sym, d.path)));
-                let cur = std::fs::read_to_string(to)
-                    .map_err(|e| format!("cannot read move target {}: {} (`create` it first, in the same plan)", to, e))?;
+                // Moving into a file that does not exist yet is a normal thing to mean —
+                // "pull this helper out into its own module" — so the target is created
+                // rather than refused.
+                let (cur, fresh) = match std::fs::read_to_string(to) {
+                    Ok(t) => (t, false),
+                    Err(_) => (String::new(), true),
+                };
                 let sep = if cur.is_empty() || cur.ends_with("\n\n") { "" } else if cur.ends_with('\n') { "\n" } else { "\n\n" };
-                out.push(Splice::at(to, cur.len(), cur.len(), format!("{}{}\n", sep, body.trim_end()), format!("move {} into {}", sym, to)));
+                out.push(Splice {
+                    path: to.clone(),
+                    start: cur.len(),
+                    end: cur.len(),
+                    text: format!("{}{}\n", sep, body.trim_end()),
+                    what: format!("move {} into {}{}", sym, to, if fresh { " (new file)" } else { "" }),
+                    create: fresh,
+                });
             }
             Op::Create { path, text } => {
                 if std::path::Path::new(path).exists() {

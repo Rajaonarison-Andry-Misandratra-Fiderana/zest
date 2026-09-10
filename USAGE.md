@@ -296,8 +296,9 @@ decl   <sym>          replace the whole definition          (block)
 insert <sym>          splice new code in after it           (block)
 delete <sym>          remove the whole definition — its doc block goes with it
 move   <sym> <path>   take the definition out of its file and put it at the end of
-                      another. The body comes from the TREE, never retyped into the
-                      plan: a move that passes through the plan is a rewrite.
+                      another, creating it if it does not exist. The body comes from
+                      the TREE, never retyped into the plan: a move that passes through
+                      the plan is a rewrite.
 rename <old> <new>    rewrite every AST occurrence of the symbol
 ```
 

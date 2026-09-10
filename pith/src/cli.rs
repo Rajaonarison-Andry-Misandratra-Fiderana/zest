@@ -113,7 +113,8 @@ EDIT PLAN (for `edit`)
         insert <sym>          splice new code in after that definition
         delete <sym>          remove the whole definition (its doc block goes with it)
         move   <sym> <path>   take the definition out of its file and put it at the end
-                              of another — the body comes from the TREE, never retyped
+                              of another (created if it does not exist) — the body comes
+                              from the TREE, never retyped
         rename <old> <new>    rewrite every AST occurrence — strings and comments
                               are left alone, which is why this is not `sed`
 

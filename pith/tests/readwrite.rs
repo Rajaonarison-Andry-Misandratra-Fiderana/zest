@@ -200,6 +200,15 @@ fn move_carries_the_definition_and_its_doc_to_another_file() {
     assert!(to.contains("/// Adds two numbers."), "doc landed: {:?}", to);
     assert!(to.contains("pub fn add(a: i32, b: i32) -> i32 {\na + b\n}"), "body verbatim: {:?}", to);
 
+    // Moving into a file that does not exist yet is a normal thing to mean — "pull this
+    // helper out into its own module" — and a failed check must take the new file with it.
+    fs::write(d.join("plan3.txt"), "move helper src/util/new.rs\n").unwrap();
+    let o = run(&d, &["edit", "--plan", "plan3.txt", "--check", "false"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!d.join("src/util").exists(), "a rolled-back move leaves nothing behind");
+    assert!(run(&d, &["edit", "--plan", "plan3.txt"]).status.success());
+    assert!(fs::read_to_string(d.join("src/util/new.rs")).unwrap().contains("fn helper"));
+
     // Moving into the file it already lives in is a mistake worth refusing.
     fs::write(d.join("plan2.txt"), "move add src/other.rs\n").unwrap();
     assert_eq!(run(&d, &["edit", "--plan", "plan2.txt"]).status.code(), Some(2));
