@@ -18,7 +18,16 @@ use std::path::PathBuf;
 /// exported names: symbols an explicit-visibility language marks as public API
 /// (`pub fn` in Rust, `export …` in JS/TS), which are reachability roots too — a library
 /// has no `main`, so its public surface is where reachability starts.
-pub type Entry = (Vec<(String, usize)>, Vec<(String, String, usize)>, Vec<String>, Vec<String>);
+/// …and the definitions carrying a TEST annotation (`#[test]`, `@Test`, `[Fact]`), which
+/// the path-based `is_test_context` cannot see: a Rust `mod tests` lives inside an
+/// ordinary `src/` file, so its tests read as unreachable production code.
+pub type Entry = (
+    Vec<(String, usize)>,
+    Vec<(String, String, usize)>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+);
 
 /// Deterministic content hash (std DefaultHasher is fixed-seed → stable across runs).
 pub fn content_hash(src: &str) -> u64 {
@@ -37,11 +46,9 @@ fn cache_path() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     cwd.hash(&mut h);
-    // v5: five more languages (Python, Go, Java, Ruby, C#) now parse, so a repo that
-    // was "empty" to v4 has a graph in v5 and its cached emptiness is a lie. Same reason
-    // v4 existed for PHP: the cache is keyed by file content, not by extractor version,
-    // so the NAME is what invalidates it after an upgrade.
-    Some(dir.join(format!("graph5-{:016x}.cache", h.finish())))
+    // The extractor's version is part of the name: content-keying alone would happily
+    // serve an entry produced by an older, less complete extractor. See EXTRACTOR_VERSION.
+    Some(dir.join(format!("graph{}-{:016x}.cache", crate::query::EXTRACTOR_VERSION, h.finish())))
 }
 
 /// Load the cache (empty on any error — never fails the caller).
@@ -63,7 +70,7 @@ pub fn load() -> HashMap<u64, Entry> {
                 if let Some((h, e)) = cur.take() {
                     m.insert(h, e);
                 }
-                cur = it.next().and_then(|s| u64::from_str_radix(s, 16).ok()).map(|hs| (hs, (Vec::new(), Vec::new(), Vec::new(), Vec::new())));
+                cur = it.next().and_then(|s| u64::from_str_radix(s, 16).ok()).map(|hs| (hs, (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())));
             }
             Some("D") => {
                 if let Some((_, e)) = cur.as_mut() {
@@ -100,6 +107,14 @@ pub fn load() -> HashMap<u64, Entry> {
                     }
                 }
             }
+            Some("T") => {
+                if let Some((_, e)) = cur.as_mut() {
+                    let name = it.next().unwrap_or("");
+                    if !name.is_empty() {
+                        e.4.push(name.to_string());
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -117,7 +132,7 @@ pub fn save(entries: &HashMap<u64, Entry>) {
         None => return,
     };
     let mut out = String::new();
-    for (h, (defs, edges, value_ids, exported)) in entries {
+    for (h, (defs, edges, value_ids, exported, tests)) in entries {
         out.push_str(&format!("H {:016x}\n", h));
         for (n, l) in defs {
             out.push_str(&format!("D {} {}\n", n, l));
@@ -130,6 +145,9 @@ pub fn save(entries: &HashMap<u64, Entry>) {
         }
         for name in exported {
             out.push_str(&format!("X {}\n", name));
+        }
+        for name in tests {
+            out.push_str(&format!("T {}\n", name));
         }
     }
     let tmp = p.with_extension("tmp");

@@ -1204,6 +1204,36 @@ fn proximity(a: &str, b: &str) -> usize {
     a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count()
 }
 
+/// Attribute forms that mean "this function is a test", across the languages pith parses.
+/// Matched against the lines directly above a definition, because that is where every one
+/// of them sits and it costs no extra AST work.
+const TEST_ATTRS: &[&str] = &[
+    "#[test]", "#[tokio::test]", "#[async_std::test]", "#[rstest", "#[test_case",
+    "#[bench]", "@Test", "[Test]", "[TestMethod]", "[Fact]", "[Theory]",
+];
+
+/// Does a test annotation sit directly above line `row` (1-based)?
+///
+/// Walks up past blank lines, comments and other attributes — `#[test]` is routinely
+/// separated from its `fn` by `#[should_panic]` or a doc comment.
+fn has_test_attr(lines: &[&str], row: usize) -> bool {
+    let mut i = row.saturating_sub(1);
+    let mut steps = 0;
+    while i > 0 && steps < 6 {
+        i -= 1;
+        steps += 1;
+        let l = lines[i].trim();
+        if TEST_ATTRS.iter().any(|a| l.starts_with(a)) {
+            return true;
+        }
+        if l.is_empty() || l.starts_with("//") || l.starts_with("#[") || l.starts_with('@') || l.starts_with('[') || l.starts_with("///") {
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
 fn is_test_context(label: &str, fname: &str) -> bool {
     label.contains("/test") || label.contains("test/") || label.contains("_test.") || label.contains(".test.") || label.contains(".spec.")
         || fname.starts_with("test_") || fname.starts_with("Test")
@@ -1267,7 +1297,7 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
     // A name defined once still keys itself (no cost, no change); only a homonym is
     // qualified by its defining file.
     let mut sites: HashMap<String, Vec<(String, usize)>> = HashMap::new();
-    for (label, _h, (defs, _, _, _)) in &partials {
+    for (label, _h, (defs, _, _, _, _)) in &partials {
         for (name, line) in defs {
             let v = sites.entry(name.clone()).or_default();
             if !v.iter().any(|(p, _)| p == label) {
@@ -1327,11 +1357,14 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
     let mut g = Graph::default();
     let mut all_value_ids: HashSet<String> = HashSet::new();
     let mut all_exported: HashSet<String> = HashSet::new();
-    for (label, _h, (defs, edges, value_ids, exported)) in &partials {
+    for (label, _h, (defs, edges, value_ids, exported, annotated)) in &partials {
         for (name, line) in defs {
             let k = own(name, label);
             g.defs.entry(k.clone()).or_insert((label.clone(), *line));
-            if is_test_context(label, name) {
+            // Two ways to be a test: the path says so, or the definition carries a test
+            // annotation. A Rust `mod tests` lives inside an ordinary `src/` file, so
+            // without the second one its tests read as unreachable production code.
+            if is_test_context(label, name) || annotated.contains(name) {
                 g.tests.insert(k);
             }
         }
@@ -1359,18 +1392,32 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
     g
 }
 
+/// Bump this whenever `extract_file` changes what it extracts.
+///
+/// The cache is keyed by file CONTENT, so identical bytes always hit — including bytes
+/// whose cached entry was produced by an older, less complete extractor. Nothing else
+/// invalidates it, so this number is the invalidation. It lives here, next to the
+/// function it describes, because that is the only place anyone will remember to look.
+///
+/// 5: five more languages parse · 6: test-annotated definitions stored
+/// 7: calls inside Rust macro token trees · 8: …and the parenthesised group is matched
+///    correctly, so those calls are actually found
+pub const EXTRACTOR_VERSION: u32 = 8;
+
 /// Parse one file and extract its (defs, edges) — the cacheable, path-independent unit.
 /// Calls are attributed to their enclosing function by byte-range containment (O(calls
 /// × funcs), no parent-walk), so one huge file can't dominate.
 fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&Query>, refs_q: Option<&Query>) -> crate::cache::Entry {
     let bytes = src.as_bytes();
+    let lines: Vec<&str> = src.lines().collect();
+    let mut tests: Vec<String> = Vec::new();
     let mut defs = Vec::new();
     let mut edges = Vec::new();
     let mut exported: Vec<String> = Vec::new();
     let mut value_ids: HashSet<String> = HashSet::new();
     let tree = match parse_with(lang, src) {
         Some(t) => t,
-        None => return (defs, edges, Vec::new(), Vec::new()),
+        None => return (defs, edges, Vec::new(), Vec::new(), tests),
     };
     let root = tree.root_node();
     let mut funcs: Vec<(usize, usize, String)> = Vec::new();
@@ -1385,7 +1432,11 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
                     if is_exported(fn_node, lang, &name) {
                         exported.push(name.clone());
                     }
-                    defs.push((name.clone(), decl.start_position().row + 1));
+                    let row = decl.start_position().row + 1;
+                    if has_test_attr(&lines, fn_node.start_position().row + 1) {
+                        tests.push(name.clone());
+                    }
+                    defs.push((name.clone(), row));
                     funcs.push((fn_node.start_byte(), fn_node.end_byte(), name));
                 }
             }
@@ -1411,6 +1462,19 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
             }
         });
     }
+    // Rust macro bodies are TOKEN TREES, not expressions: the grammar does not parse
+    // inside them, so every call in an `assert_eq!`, `write!` or `matches!` was invisible
+    // to the graph. In Rust that is most of the test suite — which is why functions
+    // exercised only through `assert_eq!(splice_file(…), …)` read as untested, and then
+    // as dead. Scanning the tokens for `ident (` recovers those edges deterministically.
+    if lang == Lang::Rust {
+        for (callee, row, byte) in macro_calls(root, bytes) {
+            if let Some((_, _, caller)) = funcs.iter().filter(|(s, e, _)| *s <= byte && byte < *e).max_by_key(|(s, _, _)| *s) {
+                edges.push((caller.clone(), callee, row));
+            }
+        }
+    }
+
     // Value-use identifiers: every leaf identifier that is NOT the callee of a call and
     // NOT a definition name. Those that name a function (resolved at merge) are callback
     // roots. Over-collecting plain variable reads is harmless — the merge keeps only the
@@ -1434,7 +1498,41 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
             value_ids.insert(text(n, bytes).to_string());
         });
     }
-    (defs, edges, value_ids.into_iter().collect(), exported)
+    (defs, edges, value_ids.into_iter().collect(), exported, tests)
+}
+
+/// Calls hiding inside Rust macro token trees, as (callee, line, byte offset).
+///
+/// A `token_tree` is an unparsed run of tokens, so the only structure available is
+/// adjacency: an `identifier` immediately followed by `(` is a call, and nothing else in
+/// a token tree looks like that. Nested token trees are walked too, so a macro inside a
+/// macro is not a blind spot either.
+fn macro_calls(root: Node, src: &[u8]) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "token_tree" {
+            let mut i = 0;
+            while i + 1 < n.child_count() {
+                let (a, b) = (n.child(i), n.child(i + 1));
+                if let (Some(a), Some(b)) = (a, b) {
+                    // `ident` immediately followed by a parenthesised token group. The
+                    // group is itself a `token_tree` — the delimiters are not loose
+                    // tokens — so the shape to look for is adjacency, not a bare `(`.
+                    let parens = b.kind() == "token_tree" && b.child(0).map(|c| c.kind() == "(").unwrap_or(false);
+                    if a.kind() == "identifier" && parens && a.end_byte() == b.start_byte() {
+                        out.push((text(a, src).to_string(), a.start_position().row + 1, a.start_byte()));
+                    }
+                }
+                i += 1;
+            }
+        }
+        let mut c = n.walk();
+        for child in n.children(&mut c) {
+            stack.push(child);
+        }
+    }
+    out
 }
 
 /// Is this definition public API in an explicit-visibility language? Rust: the

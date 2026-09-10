@@ -401,3 +401,35 @@ fn homonyms_are_separate_nodes_not_one_merged_one() {
     // A bare ambiguous name still answers — as the union, which is the honest merge.
     assert_eq!(g.callees("run").len(), 2, "both runs' callees: {:?}", g.callees("run"));
 }
+
+#[test]
+fn an_in_file_test_module_is_recognised_as_tests() {
+    use pith::lang::Lang;
+    use pith::query::build_graph;
+    // A Rust `mod tests` lives inside an ordinary src/ file, so nothing in the PATH says
+    // "test". Without reading the annotation, these functions read as unreachable
+    // production code — `dead` listed them, and everything they exercise read as untested.
+    let src = "pub fn work(n: i32) -> i32 { n + 1 }\n\
+               \n\
+               #[cfg(test)]\n\
+               mod tests {\n\
+               use super::*;\n\
+               #[test]\n\
+               fn it_works() {\n\
+               assert_eq!(work(1), 2);\n\
+               }\n\
+               }\n";
+    let g = build_graph(&[("src/lib.rs".to_string(), src.to_string(), Lang::Rust)]);
+    assert!(g.is_test("it_works"), "an annotated definition is a test wherever it lives");
+    assert!(g.dead(&[]).0.is_empty(), "so it is not dead: {:?}", g.dead(&[]).0);
+
+    // …and the call it makes is inside `assert_eq!`, whose body is an unparsed token
+    // tree. Miss that and the function under test reports as covered by nothing.
+    let (_, covered) = g.impact("work");
+    assert!(covered, "the call inside the macro is a real edge");
+    assert!(
+        g.callees("it_works").iter().any(|(n, _, _)| n == "work"),
+        "callees: {:?}",
+        g.callees("it_works")
+    );
+}
