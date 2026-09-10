@@ -204,6 +204,24 @@ fn split_range(spec: &str) -> Option<(String, (usize, usize))> {
     Some((p.to_string(), (a, b)))
 }
 
+/// Extend a span's start back to the beginning of its line when only whitespace sits in
+/// front of it — so the replacement text owns that indentation.
+///
+/// This is what makes `body` mean the same thing in Python as in C. A Python body node
+/// begins at the first statement, i.e. already four columns in, so a plan that writes its
+/// block indented (the only way it reads correctly) landed it indented TWICE, and a body
+/// of two statements came out with the first line deeper than the rest. In a brace
+/// language the body starts at `{`, which has code before it on the line, so nothing
+/// moves and nothing changes.
+fn own_indent(src: &str, start: usize) -> usize {
+    let line = src[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    if src[line..start].chars().all(|c| c == ' ' || c == '\t') {
+        line
+    } else {
+        start
+    }
+}
+
 /// Extend a definition's start backwards over the doc comment attached to it.
 ///
 /// The AST node begins at `fn`, so a plain byte-range delete or move leaves the `///`
@@ -325,6 +343,7 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
                 let (s, e) = d.body.ok_or_else(|| {
                     format!("'{}' has no body — use `decl` to replace the whole definition", sym)
                 })?;
+                let s = file_of(&d.path).map(|(src, _)| own_indent(src, s)).unwrap_or(s);
                 out.push(Splice::at(&d.path, s, e, text.trim_end().to_string(), format!("body {}", sym)));
             }
             Op::Decl { sym, scope, text } => {

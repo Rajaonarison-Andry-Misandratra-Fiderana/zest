@@ -262,7 +262,13 @@ pub fn run_apply(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
         eprintln!("pith apply: stale index for {} (file changed since parse) — re-run", loc.path);
         return 2;
     }
-    let spliced = format!("{}{}{}", &orig[..span.0], newtext, &orig[span.1..]);
+    // A body that starts its own line owns that line's indentation — see `own_indent`
+    // in edit.rs. Without this, replacing a Python body indents it twice.
+    let start = {
+        let ls = orig[..span.0].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if !opts.use_decl && orig[ls..span.0].chars().all(|c| c == ' ' || c == '\t') { ls } else { span.0 }
+    };
+    let spliced = format!("{}{}{}", &orig[..start], newtext, &orig[span.1..]);
 
     // Same syntax gate as `edit`: a body with an unbalanced brace writes as happily as a
     // correct one, and without a `--check` nothing would ever catch it.
@@ -279,7 +285,7 @@ pub fn run_apply(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
 
     if opts.dry_run {
         println!("# dry-run: {} {} at {}:{}", if opts.use_decl { "definition" } else { "body" }, sym, loc.path, loc.start_line);
-        println!("--- current ---\n{}", &orig[span.0..span.1]);
+        println!("--- current ---\n{}", &orig[start..span.1]);
         println!("--- proposed ---\n{}", newtext);
         return 0;
     }

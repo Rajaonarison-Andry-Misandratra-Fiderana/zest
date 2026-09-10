@@ -518,3 +518,29 @@ fn cs_members_include_properties_and_fields() {
     assert!(ex.contains(&"Bump"), "public exported: {:?}", ex);
     assert!(!ex.contains(&"Apply"), "private not exported: {:?}", ex);
 }
+
+/// A Python body starts at the first STATEMENT, four columns in — so a plan that writes
+/// its block indented (the only way it reads correctly) used to land it indented twice,
+/// and a two-statement body came out with the first line deeper than the rest.
+#[test]
+fn a_python_body_is_replaced_at_its_own_indentation() {
+    use std::fs;
+    use std::process::Command;
+    let d = std::env::temp_dir().join("pith_py_indent");
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("a.py"), "def helper(n):\n    a = n * 2\n    return a\n\ndef other():\n    pass\n").unwrap();
+    fs::write(d.join("plan.txt"), "body helper\n<<<\n    total = n * 3\n    return total\n>>>\n").unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_pith"))
+        .current_dir(&d)
+        .args(["edit", "--plan", "plan.txt"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let got = fs::read_to_string(d.join("a.py")).unwrap();
+    assert_eq!(
+        got, "def helper(n):\n    total = n * 3\n    return total\n\ndef other():\n    pass\n",
+        "every line of the new body sits at the same column"
+    );
+}
