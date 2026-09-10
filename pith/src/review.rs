@@ -152,6 +152,7 @@ pub fn run_changed(pairs: &Files, opts: &Opts) -> i32 {
 /// / `pytest -k` is what actually lets the change be verified before it ships.
 pub fn run_tests(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     let g = query::build_graph(pairs);
+    crate::verbs::note_homonyms(&g, sym, opts);
     if g.def_site(sym).is_none() {
         eprintln!("pith tests: no definition of '{}' — check the name with `pith symbols {}`", sym, sym);
         return 2;
@@ -160,12 +161,15 @@ pub fn run_tests(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     let mut found: Vec<(String, usize, String, usize)> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     // The symbol itself may be a test; a test that IS the symbol still covers it.
-    for (name, depth) in std::iter::once((sym.to_string(), 0usize)).chain(callers) {
-        if !g.is_test(&name) || !seen.insert(name.clone()) {
+    // `impact` hands back node keys, so each `run` here is the one that really reaches
+    // the symbol — asking `is_test` about the bare name would call every `run` in the
+    // repo a test as soon as one of them lived in a test file.
+    for (key, depth) in std::iter::once((sym.to_string(), 0usize)).chain(callers) {
+        if !g.is_test(&key) || !seen.insert(key.clone()) {
             continue;
         }
-        if let Some((p, l)) = g.def_site(&name) {
-            found.push((name, depth, p.clone(), *l));
+        if let Some((p, l)) = g.def_site(&key) {
+            found.push((query::name_of(&key).to_string(), depth, p.clone(), *l));
         }
     }
     if found.is_empty() {

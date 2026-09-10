@@ -531,6 +531,9 @@ fn run_graph(cmd: &str, positional: &[String], opts: &model::Opts) -> i32 {
     // collect_pairs applies the size cap (skips generated/vendored monsters).
     let pairs = walk::collect_pairs(Path::new("."), opts);
     let g = query::build_graph(&pairs);
+    for n in positional.iter().take(2) {
+        verbs::note_homonyms(&g, n, opts);
+    }
 
     if cmd == "path" {
         if positional.len() < 2 {
@@ -598,7 +601,7 @@ fn run_graph(cmd: &str, positional: &[String], opts: &model::Opts) -> i32 {
                 .def_site(name)
                 .map(|(p, l)| format!("{}:{}", p, l))
                 .unwrap_or_default();
-            println!("  {}  {:<28} {}", d, name, site);
+            println!("  {}  {:<28} {}", d, query::name_of(name), site);
         }
         if callers.len() > opts.budget {
             println!("… +{} more (raise --budget)", callers.len() - opts.budget);

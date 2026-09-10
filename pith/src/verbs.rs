@@ -144,6 +144,29 @@ pub fn friendly(kind: &str) -> &str {
     }
 }
 
+/// Say so when the queried name is several different functions.
+///
+/// The graph now keeps them apart, so the answer is the union of all of them — correct,
+/// but not necessarily what was asked. Naming the sites turns a silently-merged answer
+/// into one the caller can narrow with `--path`.
+pub fn note_homonyms(g: &query::Graph, name: &str, opts: &Opts) {
+    if opts.json {
+        return;
+    }
+    let sites = g.homonyms(name);
+    if sites.is_empty() {
+        return;
+    }
+    let shown: Vec<String> = sites.iter().take(5).map(|(p, l)| format!("{}:{}", p, l)).collect();
+    eprintln!(
+        "pith: '{}' is defined {} times ({}{}) — this answer covers all of them; narrow with --path",
+        name,
+        sites.len(),
+        shown.join(", "),
+        if sites.len() > shown.len() { format!(", … +{}", sites.len() - shown.len()) } else { String::new() }
+    );
+}
+
 // ── symbols ───────────────────────────────────────────────────────────────────
 
 /// `symbols <substr>` — every DEFINED symbol whose name contains the substring, with
@@ -293,6 +316,7 @@ pub fn run_brief(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     }
 
     let g = query::build_graph(pairs);
+    note_homonyms(&g, sym, opts);
     let callees = g.callees(sym);
     let callers = g.callers(sym);
     let (impact, covered) = g.impact(sym);
@@ -467,6 +491,7 @@ pub fn run_big(pairs: &Files, opts: &Opts) -> i32 {
 /// 1 unreachable (source-level dead), 2 not defined.
 pub fn run_reachable(pairs: &Files, name: &str, opts: &Opts) -> i32 {
     let g = query::build_graph(pairs);
+    note_homonyms(&g, name, opts);
     if g.def_site(name).is_none() {
         eprintln!("pith reachable: '{}' is not defined", name);
         return 2;

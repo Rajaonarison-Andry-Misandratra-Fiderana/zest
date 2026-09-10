@@ -1178,6 +1178,30 @@ pub struct Graph {
     /// of a library reads as dead. NOT applied to C/C++/PHP, where external linkage is the
     /// default rather than a deliberate API marker.
     exported: HashSet<String>,
+    /// name → the key(s) that name resolves to. A name defined ONCE keys itself, so the
+    /// common case is an identity entry; a homonym (`run`, `main`, `parse`) gets one key
+    /// per defining file. This map is what turns a name the caller typed into the node
+    /// or nodes it can mean.
+    by_name: HashMap<String, Vec<String>>,
+}
+
+/// Node key for a symbol defined in `path`. A homonym is only distinguishable by WHERE
+/// it is defined, so that is what the key carries; `\u{1}` cannot occur in an identifier
+/// or a path component, so a key never collides with a plain name.
+fn qualify(name: &str, path: &str) -> String {
+    format!("{}\u{1}{}", name, path)
+}
+
+/// The plain symbol name inside a node key — what a human or a report should see.
+pub fn name_of(key: &str) -> &str {
+    key.split('\u{1}').next().unwrap_or(key)
+}
+
+/// How closely two paths sit in the tree: the number of leading components they share.
+/// The whole of pith's scope model, and it is enough — a call to `run` from
+/// `magnus/src/cli.rs` means magnus's `run`, not pith's, and the shared prefix says so.
+fn proximity(a: &str, b: &str) -> usize {
+    a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count()
 }
 
 fn is_test_context(label: &str, fname: &str) -> bool {
@@ -1236,29 +1260,102 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
         crate::cache::save(&fresh);
     }
 
-    // Deterministic sequential merge (files order preserved by collect()). is_test is
-    // applied here from the LABEL (path), not cached.
+    // Pass 1 — every definition site, so a call can be resolved to the RIGHT one.
+    //
+    // Keying nodes by bare name is what used to make `run` in six crates one node, and
+    // with it `impact` reported 276 functions reaching a symbol three of them could see.
+    // A name defined once still keys itself (no cost, no change); only a homonym is
+    // qualified by its defining file.
+    let mut sites: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+    for (label, _h, (defs, _, _, _)) in &partials {
+        for (name, line) in defs {
+            let v = sites.entry(name.clone()).or_default();
+            if !v.iter().any(|(p, _)| p == label) {
+                v.push((label.clone(), *line));
+            }
+        }
+    }
+    let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
+    let mut key_site: HashMap<String, (String, usize)> = HashMap::new();
+    for (name, mut v) in sites {
+        v.sort();
+        if v.len() == 1 {
+            key_site.insert(name.clone(), v[0].clone());
+            by_name.insert(name.clone(), vec![name]);
+        } else {
+            let keys: Vec<String> = v.iter().map(|(p, _)| qualify(&name, p)).collect();
+            for (k, site) in keys.iter().zip(v.into_iter()) {
+                key_site.insert(k.clone(), site);
+            }
+            by_name.insert(name, keys);
+        }
+    }
+
+    // The key `name` resolves to when it is USED in `from`: its own file if it is defined
+    // there, else the nearest definition by shared path prefix. Genuine ties keep every
+    // candidate — pith would rather report two possible callees than invent one.
+    let pick = |name: &str, from: &str| -> Vec<String> {
+        let keys = match by_name.get(name) {
+            Some(k) => k,
+            // Not defined in this project (a libc / stdlib / framework call): keep the
+            // bare name, exactly as before, so external edges are still visible.
+            None => return vec![name.to_string()],
+        };
+        if keys.len() == 1 {
+            return keys.clone();
+        }
+        let best = keys
+            .iter()
+            .map(|k| key_site.get(k).map(|(p, _)| proximity(p, from)).unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        keys.iter()
+            .filter(|k| key_site.get(*k).map(|(p, _)| proximity(p, from)).unwrap_or(0) == best)
+            .cloned()
+            .collect()
+    };
+    // A definition's own key is exact: it is the one defined in THIS file.
+    let own = |name: &str, label: &str| -> String {
+        match by_name.get(name) {
+            Some(keys) if keys.len() > 1 => qualify(name, label),
+            _ => name.to_string(),
+        }
+    };
+
+    // Pass 2 — deterministic sequential merge (files order preserved by collect()).
+    // is_test is applied here from the LABEL (path), not cached.
     let mut g = Graph::default();
     let mut all_value_ids: HashSet<String> = HashSet::new();
     let mut all_exported: HashSet<String> = HashSet::new();
-    for (label, _h, (defs, edges, value_ids, exported)) in partials {
+    for (label, _h, (defs, edges, value_ids, exported)) in &partials {
         for (name, line) in defs {
-            g.defs.entry(name.clone()).or_insert((label.clone(), line));
-            if is_test_context(&label, &name) {
-                g.tests.insert(name);
+            let k = own(name, label);
+            g.defs.entry(k.clone()).or_insert((label.clone(), *line));
+            if is_test_context(label, name) {
+                g.tests.insert(k);
             }
         }
         for (caller, callee, line) in edges {
-            g.edges.entry(caller.clone()).or_default().entry(callee.clone()).or_insert((label.clone(), line));
-            g.redges.entry(callee).or_default().insert(caller);
+            let ck = own(caller, label);
+            for tk in pick(callee, label) {
+                g.edges.entry(ck.clone()).or_default().entry(tk.clone()).or_insert((label.clone(), *line));
+                g.redges.entry(tk).or_default().insert(ck.clone());
+            }
         }
-        all_value_ids.extend(value_ids);
-        all_exported.extend(exported);
+        all_value_ids.extend(value_ids.iter().cloned());
+        all_exported.extend(exported.iter().cloned());
     }
-    // A value-used identifier that names a defined function is a callback root.
-    g.value_referenced = all_value_ids.into_iter().filter(|id| g.defs.contains_key(id)).collect();
-    // An exported name that resolves to a defined symbol is a public-API root.
-    g.exported = all_exported.into_iter().filter(|id| g.defs.contains_key(id)).collect();
+    // A value-used identifier that names a defined function is a callback root; an
+    // exported one is a public-API root. Both arrive as bare names (they are extracted
+    // per file, before keys exist), so every definition of that name is a root — the
+    // conservative direction: a root too many hides no dead code, a root too few
+    // invents some.
+    let roots_of = |ids: HashSet<String>| -> HashSet<String> {
+        ids.into_iter().filter_map(|id| by_name.get(&id).cloned()).flatten().collect()
+    };
+    g.value_referenced = roots_of(all_value_ids);
+    g.exported = roots_of(all_exported);
+    g.by_name = by_name;
     g
 }
 
@@ -1398,23 +1495,53 @@ fn has_public_modifier(node: Node) -> bool {
 }
 
 impl Graph {
-    pub fn path(&self, a: &str, b: &str) -> Option<CallChain> {
-        if a == b {
-            return Some(vec![(a.to_string(), None)]);
+    /// Every node key `name` can mean. A name defined once resolves to itself; a homonym
+    /// resolves to one key per defining file; anything else (a node key already, or an
+    /// external symbol this project never defines) passes through untouched.
+    ///
+    /// Every per-symbol accessor goes through this, which is why they all still take the
+    /// plain name a caller typed while the graph underneath is per-definition.
+    pub fn keys_for<'a>(&'a self, name: &'a str) -> Vec<&'a str> {
+        match self.by_name.get(name) {
+            Some(keys) => keys.iter().map(|k| k.as_str()).collect(),
+            None => vec![name],
         }
-        let mut prev: HashMap<&str, &str> = HashMap::new();
-        let mut q = VecDeque::new();
-        q.push_back(a);
-        prev.insert(a, a);
-        while let Some(cur) = q.pop_front() {
-            if let Some(callees) = self.edges.get(cur) {
-                for next in callees.keys() {
-                    if !prev.contains_key(next.as_str()) {
-                        prev.insert(next, cur);
-                        if next == b {
-                            return Some(self.reconstruct(a, b, &prev));
+    }
+
+    /// Where each definition of `name` lives, when there is more than one. Empty for an
+    /// unambiguous name — so a caller can say "`run` is 6 different functions, say which"
+    /// instead of silently answering about all six at once.
+    pub fn homonyms(&self, name: &str) -> Vec<(&str, usize)> {
+        let keys = match self.by_name.get(name) {
+            Some(k) if k.len() > 1 => k,
+            _ => return Vec::new(),
+        };
+        let mut v: Vec<(&str, usize)> =
+            keys.iter().filter_map(|k| self.defs.get(k)).map(|(p, l)| (p.as_str(), *l)).collect();
+        v.sort_unstable();
+        v
+    }
+
+    pub fn path(&self, a: &str, b: &str) -> Option<CallChain> {
+        let targets: HashSet<&str> = self.keys_for(b).into_iter().collect();
+        for start in self.keys_for(a) {
+            if targets.contains(start) {
+                return Some(vec![(name_of(start).to_string(), None)]);
+            }
+            let mut prev: HashMap<&str, &str> = HashMap::new();
+            let mut q = VecDeque::new();
+            q.push_back(start);
+            prev.insert(start, start);
+            while let Some(cur) = q.pop_front() {
+                if let Some(callees) = self.edges.get(cur) {
+                    for next in callees.keys() {
+                        if !prev.contains_key(next.as_str()) {
+                            prev.insert(next, cur);
+                            if targets.contains(next.as_str()) {
+                                return Some(self.reconstruct(start, next.as_str(), &prev));
+                            }
+                            q.push_back(next);
                         }
-                        q.push_back(next);
                     }
                 }
             }
@@ -1433,7 +1560,7 @@ impl Graph {
         let mut out = Vec::new();
         for (i, name) in names.iter().enumerate() {
             let site = if i == 0 { None } else { self.edges.get(names[i - 1]).and_then(|m| m.get(*name)).cloned() };
-            out.push((name.to_string(), site));
+            out.push((name_of(name).to_string(), site));
         }
         out
     }
@@ -1441,8 +1568,10 @@ impl Graph {
     pub fn impact(&self, f: &str) -> (Vec<(String, usize)>, bool) {
         let mut seen: HashMap<&str, usize> = HashMap::new();
         let mut q = VecDeque::new();
-        seen.insert(f, 0);
-        q.push_back(f);
+        for k in self.keys_for(f) {
+            seen.insert(k, 0);
+            q.push_back(k);
+        }
         while let Some(cur) = q.pop_front() {
             let d = seen[cur];
             if let Some(callers) = self.redges.get(cur) {
@@ -1455,13 +1584,17 @@ impl Graph {
             }
         }
         let covered = seen.keys().any(|k| self.tests.contains(*k));
-        let mut out: Vec<(String, usize)> = seen.into_iter().filter(|(_, d)| *d > 0).map(|(k, d)| (k.to_string(), d)).collect();
+        // The reachers come back as node KEYS, not display names: two functions called
+        // `run` are two answers, and the caller needs to be able to ask `def_site` /
+        // `is_test` about the right one. Print them through `name_of`.
+        let mut out: Vec<(String, usize)> =
+            seen.into_iter().filter(|(_, d)| *d > 0).map(|(k, d)| (k.to_string(), d)).collect();
         out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         (out, covered)
     }
 
     pub fn def_site(&self, name: &str) -> Option<&(String, usize)> {
-        self.defs.get(name)
+        self.defs.get(name).or_else(|| self.keys_for(name).first().and_then(|k| self.defs.get(*k)))
     }
 
     /// The reachability roots: `main`, every callback-wired function (used as a value),
@@ -1470,7 +1603,11 @@ impl Graph {
     /// reported dead; exported symbols are roots so a library's public surface isn't.
     fn roots(&self, extra: &[String]) -> HashSet<String> {
         let mut r: HashSet<String> = self.value_referenced.clone();
-        r.insert("main".to_string());
+        // "main" and any caller-supplied root are bare names; every definition of them is
+        // a root (a workspace has one `main` per binary, and each is an entry point).
+        for k in self.keys_for("main") {
+            r.insert(k.to_string());
+        }
         for e in &self.exported {
             r.insert(e.clone());
         }
@@ -1478,7 +1615,9 @@ impl Graph {
             r.insert(t.clone());
         }
         for e in extra {
-            r.insert(e.clone());
+            for k in self.keys_for(e) {
+                r.insert(k.to_string());
+            }
         }
         r
     }
@@ -1510,7 +1649,7 @@ impl Graph {
             .defs
             .iter()
             .filter(|(name, _)| !reachable.contains(name.as_str()))
-            .map(|(name, (p, l))| (name.clone(), p.clone(), *l))
+            .map(|(name, (p, l))| (name_of(name).to_string(), p.clone(), *l))
             .collect();
         dead.sort();
         (dead, reachable.len())
@@ -1518,34 +1657,48 @@ impl Graph {
 
     /// Is `name` reachable from an entry point (main / a callback / a test / extra root)?
     pub fn is_reachable(&self, name: &str, extra_roots: &[String]) -> bool {
-        self.reach(&self.roots(extra_roots)).contains(name)
+        let reached = self.reach(&self.roots(extra_roots));
+        self.keys_for(name).into_iter().any(|k| reached.contains(k))
     }
 
     pub fn is_root(&self, name: &str) -> bool {
-        name == "main" || self.value_referenced.contains(name) || self.exported.contains(name) || self.tests.contains(name)
+        self.keys_for(name).into_iter().any(|k| {
+            name_of(k) == "main"
+                || self.value_referenced.contains(k)
+                || self.exported.contains(k)
+                || self.tests.contains(k)
+        })
     }
 
     /// Functions `name` calls, as (callee, path, call-site line).
     pub fn callees(&self, name: &str) -> Vec<(String, String, usize)> {
-        let mut v: Vec<_> = self
-            .edges
-            .get(name)
-            .map(|m| m.iter().map(|(k, (p, l))| (k.clone(), p.clone(), *l)).collect())
-            .unwrap_or_default();
+        let mut v: Vec<(String, String, usize)> = self
+            .keys_for(name)
+            .into_iter()
+            .filter_map(|k| self.edges.get(k))
+            .flat_map(|m| m.iter().map(|(k, (p, l))| (name_of(k).to_string(), p.clone(), *l)))
+            .collect();
         v.sort();
+        v.dedup();
         v
     }
 
     /// Functions that call `name` directly, as (caller, path, call-site line).
     pub fn callers(&self, name: &str) -> Vec<(String, String, usize)> {
-        let mut v: Vec<_> = match self.redges.get(name) {
-            Some(set) => set
-                .iter()
-                .filter_map(|c| self.edges.get(c).and_then(|m| m.get(name)).map(|(p, l)| (c.clone(), p.clone(), *l)))
-                .collect(),
-            None => Vec::new(),
-        };
+        let mut v: Vec<(String, String, usize)> = Vec::new();
+        for key in self.keys_for(name) {
+            let set = match self.redges.get(key) {
+                Some(s) => s,
+                None => continue,
+            };
+            for c in set {
+                if let Some((p, l)) = self.edges.get(c).and_then(|m| m.get(key)) {
+                    v.push((name_of(c).to_string(), p.clone(), *l));
+                }
+            }
+        }
         v.sort();
+        v.dedup();
         v
     }
 
@@ -1562,8 +1715,8 @@ impl Graph {
         let mut v: Vec<&str> = self
             .defs
             .keys()
-            .map(|k| k.as_str())
             .filter(|k| self.is_root(k))
+            .map(|k| name_of(k))
             .collect();
         v.sort_unstable();
         v
@@ -1572,24 +1725,30 @@ impl Graph {
     /// The public API surface: definitions an explicit-visibility language marks
     /// exported (`pub fn`, `export …`). Empty for C/C++/PHP — see `exported`'s note.
     pub fn exported_names(&self) -> Vec<&str> {
-        let mut v: Vec<&str> = self.exported.iter().map(|s| s.as_str()).collect();
+        let mut v: Vec<&str> = self.exported.iter().map(|s| name_of(s)).collect();
         v.sort_unstable();
         v
     }
 
     /// Is this definition a test function (or defined in a test file)?
     pub fn is_test(&self, name: &str) -> bool {
-        self.tests.contains(name)
+        self.keys_for(name).into_iter().any(|k| self.tests.contains(k))
     }
 
     /// Is this definition referenced as a VALUE somewhere (callback / fn-pointer)?
     pub fn is_value_referenced(&self, name: &str) -> bool {
-        self.value_referenced.contains(name)
+        self.keys_for(name).into_iter().any(|k| self.value_referenced.contains(k))
     }
 
     /// How many distinct functions call `name` directly.
     pub fn caller_count(&self, name: &str) -> usize {
-        self.redges.get(name).map(|s| s.len()).unwrap_or(0)
+        let mut seen: HashSet<&str> = HashSet::new();
+        for key in self.keys_for(name) {
+            if let Some(set) = self.redges.get(key) {
+                seen.extend(set.iter().map(|c| name_of(c)));
+            }
+        }
+        seen.len()
     }
 
     /// Every direct call edge in the project as (caller, callee, path, line), sorted.
@@ -1598,9 +1757,10 @@ impl Graph {
         let mut v: Vec<(&str, &str, &str, usize)> = self
             .edges
             .iter()
-            .flat_map(|(from, m)| m.iter().map(move |(to, (p, l))| (from.as_str(), to.as_str(), p.as_str(), *l)))
+            .flat_map(|(from, m)| m.iter().map(move |(to, (p, l))| (name_of(from), name_of(to), p.as_str(), *l)))
             .collect();
         v.sort_unstable();
+        v.dedup();
         v
     }
 }

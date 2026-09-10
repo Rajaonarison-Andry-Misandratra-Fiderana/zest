@@ -368,3 +368,36 @@ fn graph_exposes_the_repo_level_view() {
     sorted.sort_unstable();
     assert_eq!(edges, sorted, "edges_all must be deterministic");
 }
+
+#[test]
+fn homonyms_are_separate_nodes_not_one_merged_one() {
+    use pith::query::{build_graph, name_of};
+    use pith::lang::Lang;
+    // Two crates, each with its own `run`, each called by its own `main`. Keying the
+    // graph by NAME made these one node — and every caller of either `main` then read as
+    // reaching both `run`s, which is how a blast radius of 3 got reported as 276.
+    let files = vec![
+        ("a/src/lib.rs".to_string(), "pub fn a_only() -> i32 { 1 }\npub fn run() -> i32 { a_only() }\n".to_string(), Lang::Rust),
+        ("a/src/main.rs".to_string(), "fn main() { run(); }\n".to_string(), Lang::Rust),
+        ("b/src/lib.rs".to_string(), "pub fn b_only() -> i32 { 2 }\npub fn run() -> i32 { b_only() }\n".to_string(), Lang::Rust),
+        ("b/src/main.rs".to_string(), "fn main() { run(); }\n".to_string(), Lang::Rust),
+    ];
+    let g = build_graph(&files);
+
+    // `a_only` is reached by a's run and a's main — and by nothing of b's.
+    let (reach, _) = g.impact("a_only");
+    let names: Vec<&str> = reach.iter().map(|(k, _)| name_of(k)).collect();
+    assert_eq!(reach.len(), 2, "a_only is reached by a's run + a's main only: {:?}", names);
+    assert!(names.contains(&"run") && names.contains(&"main"), "{:?}", names);
+    // The site must be a's, not b's: the key is what carries that.
+    let run_key = reach.iter().find(|(k, _)| name_of(k) == "run").unwrap();
+    assert_eq!(g.def_site(&run_key.0).unwrap().0, "a/src/lib.rs", "resolved to the near definition");
+
+    // And the ambiguity itself is reportable rather than silent.
+    let sites = g.homonyms("run");
+    assert_eq!(sites.len(), 2, "run is two functions: {:?}", sites);
+    assert!(g.homonyms("a_only").is_empty(), "an unambiguous name has no homonyms");
+
+    // A bare ambiguous name still answers — as the union, which is the honest merge.
+    assert_eq!(g.callees("run").len(), 2, "both runs' callees: {:?}", g.callees("run"));
+}

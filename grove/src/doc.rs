@@ -43,7 +43,9 @@ pub fn run(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     let (reach, covered) = g.impact(sym);
     let writes = one_line_hits(pairs, Cmd::Writes(sym.to_string()), opts);
     let usage = call_sites(pairs, sym, opts);
-    let tests: Vec<String> = reach.iter().filter(|(n, _)| g.is_test(n)).map(|(n, _)| n.clone()).collect();
+    // `impact` returns node keys — ask about the key, print the plain name.
+    let tests: Vec<String> =
+        reach.iter().filter(|(n, _)| g.is_test(n)).map(|(n, _)| query::name_of(n).to_string()).collect();
     let last = last_commit(def.map(|d| d.path.as_str()), sym);
 
     if opts.json {
