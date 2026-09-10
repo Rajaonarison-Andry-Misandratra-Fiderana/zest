@@ -100,6 +100,7 @@ OPTIONS
     --decl               apply: replace the whole definition, not just the body
     --root <name>        dead/reachable: extra entry-point root (repeatable)
     -h, --help           this text
+    -V, --version        the version, so a bug report can name it
 
 CONTRACT
     One verbatim source line per hit. Results ranked + clustered by file. Truncation
@@ -182,6 +183,10 @@ pub fn run(args: &[String]) -> i32 {
         print!("{}", HELP);
         return if args.is_empty() { 2 } else { 0 };
     }
+    if args[0] == "-V" || args[0] == "--version" || args[0] == "version" {
+        println!("pith {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
 
     let mut opts = Opts::default();
     let cmd_name = args[0].clone();
@@ -216,6 +221,10 @@ pub fn run(args: &[String]) -> i32 {
             "--json" => opts.json = true,
             "--regex" | "-E" => opts.regex = true,
             "--here" => opts.here = true,
+            "-V" | "--version" => {
+                println!("pith {}", env!("CARGO_PKG_VERSION"));
+                return 0;
+            }
             "--plan" => {
                 i += 1;
                 opts.plan = args.get(i).cloned();

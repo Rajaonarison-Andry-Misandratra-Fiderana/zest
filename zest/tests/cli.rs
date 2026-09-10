@@ -223,3 +223,17 @@ fn a_path_routes_to_the_read_verbs() {
     let out = Command::new(bin()).current_dir(&d).arg("owner").output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("MAGNUS"), "a name still goes to magnus");
 }
+
+/// Every tool answers `--version`. A bug report that names no version is a bug report
+/// nobody can reproduce, and four of the five used to read the flag as a symbol name.
+#[test]
+fn every_tool_states_its_version() {
+    for tool in ["magnus", "pith", "rind", "peel", "grove"] {
+        for flag in ["--version", "-V", "version"] {
+            let out = Command::new(bin()).args([tool, flag]).output().unwrap();
+            let t = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{} {} exited {:?}", tool, flag, out.status.code());
+            assert!(t.starts_with(tool), "{} {} said {:?}", tool, flag, t);
+        }
+    }
+}

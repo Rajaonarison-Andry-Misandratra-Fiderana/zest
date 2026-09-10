@@ -60,6 +60,12 @@ pub fn run(args: &[String]) -> i32 {
         print!("{}", HELP);
         return if args.is_empty() { 2 } else { 0 };
     }
+    // Every tool answers the same way: a bug report that names no version is a bug
+    // report nobody can reproduce.
+    if args[0] == "-V" || args[0] == "--version" || args[0] == "version" {
+        println!("grove {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
 
     let mut opts = Opts::default();
     let mut api = false;

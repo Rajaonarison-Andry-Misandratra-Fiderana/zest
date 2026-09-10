@@ -365,3 +365,27 @@ fn files_is_the_cheap_index_and_says_what_is_in_scope() {
     assert_eq!(miss.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&miss.stderr).contains("2 seen"), "{}", String::from_utf8_lossy(&miss.stderr));
 }
+
+#[test]
+fn path_on_changed_filters_the_report_not_the_blast_radius() {
+    let d = repo("scoped");
+    fs::create_dir_all(d.join("tests")).unwrap();
+    fs::write(d.join("tests/t.rs"), "fn a_test() {\n    add(1, 2);\n}\n").unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git").current_dir(&d).args(args).output().unwrap();
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "init"]);
+    fs::write(d.join("src/m.rs"), SRC.replace("a + b", "a + b + 1")).unwrap();
+    fs::write(d.join("tests/t.rs"), "fn a_test() {\n    add(2, 3);\n}\n").unwrap();
+
+    // Scoping the report must not scope the graph: `add` is reached from tests/, and
+    // saying "0 reach it" because the caller narrowed the report is a false number.
+    let t = stdout(&run(&d, &["changed", "--path", "src/"]));
+    assert!(t.contains("add"), "reports the scoped file's symbol: {}", t);
+    assert!(!t.contains("a_test"), "and not the other file's: {}", t);
+    assert!(!t.contains("0 reach it"), "reach is measured against everything: {}", t);
+}

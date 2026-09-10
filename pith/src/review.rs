@@ -90,10 +90,28 @@ pub fn run_changed(pairs: &Files, opts: &Opts) -> i32 {
         }
     };
 
+    // `--path` on this verb means "report only this part of my change" — it must not
+    // also shrink the graph, or the blast radius comes back as 0 for a symbol the whole
+    // project calls. The report is filtered; the reach is measured against everything.
+    let whole_tree;
+    let graph_pairs: &Files = match opts.path_glob {
+        Some(_) => {
+            let wide = Opts { path_glob: None, ..Opts::default() };
+            whole_tree = crate::walk::collect_pairs(&crate::walk::root(opts), &wide);
+            &whole_tree
+        }
+        None => pairs,
+    };
+
     // name → (path, first line, last line, brand-new file?)
     let mut touched: BTreeMap<String, (String, usize, usize, bool)> = BTreeMap::new();
     let mut plain: Vec<(String, usize)> = Vec::new(); // files pith does not parse
     for (file, hunks) in &ranges {
+        if let Some(g) = &opts.path_glob {
+            if !file.contains(g.as_str()) {
+                continue;
+            }
+        }
         let lang = match Lang::from_path(Path::new(file)) {
             Some(l) => l,
             None => {
@@ -125,7 +143,7 @@ pub fn run_changed(pairs: &Files, opts: &Opts) -> i32 {
 
     // One graph for the whole report: blast radius and coverage are per-symbol answers,
     // but they come from one shared traversal, so N symbols cost one build.
-    let g = query::build_graph(pairs);
+    let g = query::build_graph(graph_pairs);
     if !opts.json {
         println!(
             "changed since {} — {} file(s), {} symbol(s) touched",
