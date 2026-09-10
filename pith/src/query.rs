@@ -1545,13 +1545,25 @@ fn macro_calls(root: Node, src: &[u8]) -> Vec<(String, usize, usize)> {
 fn is_exported(fn_node: Node, lang: Lang, name: &str) -> bool {
     match lang {
         Lang::Rust => fn_node.children(&mut fn_node.walk()).any(|c| c.kind() == "visibility_modifier"),
+        // JS/TS: an `export` on this declaration — reached through the declaration
+        // wrappers only. Walking the whole ancestor chain made every arrow function
+        // nested inside an exported component "exported" too, which is not what any
+        // reader of that word means.
         Lang::Js | Lang::Ts | Lang::Tsx => {
-            let mut n = Some(fn_node);
+            let mut n = fn_node.parent();
             while let Some(cur) = n {
-                if cur.kind() == "export_statement" {
-                    return true;
+                match cur.kind() {
+                    "export_statement" => return true,
+                    // Declaration wrappers, and the body of a class or interface: a
+                    // method of an exported class IS public API. A function body is not
+                    // on this list, which is the whole point — what is nested inside an
+                    // exported function is private to it.
+                    "lexical_declaration" | "variable_declaration" | "variable_declarator"
+                    | "declaration" | "ambient_declaration" | "class_declaration" | "class"
+                    | "class_body" | "abstract_class_declaration" | "interface_declaration"
+                    | "interface_body" | "object_type" | "internal_module" | "module" => n = cur.parent(),
+                    _ => return false,
                 }
-                n = cur.parent();
             }
             false
         }
@@ -2109,9 +2121,11 @@ pub fn file_defs(src: &str, lang: Lang) -> Vec<FileDef> {
             return;
         }
         let name2 = name.clone();
+        // A skeleton, not a dump: an arrow function has no separate body node, so its
+        // "signature" is the whole expression and a 400-character line teaches nothing.
         let mut sig = signature_of(outer, bytes);
-        if sig.len() > 200 {
-            sig.truncate(200);
+        if sig.chars().count() > 120 {
+            sig = sig.chars().take(120).collect::<String>();
             sig.push('…');
         }
         out.push(FileDef {

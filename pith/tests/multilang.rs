@@ -544,3 +544,30 @@ fn a_python_body_is_replaced_at_its_own_indentation() {
         "every line of the new body sits at the same column"
     );
 }
+
+/// `export` applies to the declaration it sits on, not to everything nested inside it.
+/// Walking the whole ancestor chain made every arrow function inside an exported React
+/// component read as part of the public API.
+#[test]
+fn only_the_exported_declaration_is_exported_in_typescript() {
+    use pith::lang::Lang;
+    use pith::query::file_defs;
+    let src = "export default function App() {\n\
+               const track = (p: number) => p + 1;\n\
+               return track(1);\n\
+               }\n\
+               export const shown = (n: number) => n;\n\
+               const hidden = (n: number) => n;\n";
+    let defs = file_defs(src, Lang::Tsx);
+    let find = |n: &str| defs.iter().find(|d| d.name == n).unwrap_or_else(|| panic!("{} not found in {:?}", n, defs.iter().map(|d| &d.name).collect::<Vec<_>>()));
+    assert!(find("App").exported, "the exported function is exported");
+    assert!(find("shown").exported, "so is an exported const");
+    assert!(!find("track").exported, "a function nested inside it is NOT");
+    assert!(!find("hidden").exported, "and neither is a plain const");
+
+    // A method of an exported class IS public API, so the walk passes through a class
+    // body — it is a function body it must stop at, not any nesting at all.
+    let cls = "export class Repo {\n  find(): number { return 1; }\n}\n";
+    let defs = file_defs(cls, Lang::Ts);
+    assert!(defs.iter().find(|d| d.name == "find").expect("find").exported, "{:?}", defs.iter().map(|d| &d.name).collect::<Vec<_>>());
+}
