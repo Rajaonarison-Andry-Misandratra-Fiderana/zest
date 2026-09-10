@@ -33,8 +33,8 @@ It invents things. `grep` returns text, and the assistant has to interpret that
 text. Sometimes it interprets it into a function that doesn't exist.
 
 And some questions text search cannot answer at all. Is this code ever reached?
-Is this function wired up as a callback somewhere? No amount of grepping gets
-there.
+Is this function wired up as a callback somewhere? Which function owns line 412,
+the one the panic just named? No amount of grepping gets there.
 
 zest answers each of those with one command and an exit code you can act on.
 
@@ -42,7 +42,7 @@ zest answers each of those with one command and an exit code you can act on.
 
 | Tool | What it does |
 |---|---|
-| **pith** | The workhorse. Finds, extracts and proves facts about code — definitions, callers, mutations, dead code — and writes the change back, atomically, through the same AST. |
+| **pith** | The workhorse. Reads code (a file's skeleton, a line range, the symbol that owns `file:412`), finds and proves facts about it — definitions, callers, mutations, dead code — and writes the change back, atomically, through the same AST. |
 | **rind** | The runtime probe. Is this service up, and if not, why — in one line. |
 | **peel** | The regression finder. When it broke and which commit did it, read at the symbol level, plus a driverless bisect. |
 | **magnus** | The boss. Bundles the rest into one decision board for a symbol, and says what to do next. |
@@ -134,6 +134,62 @@ $ zest grove stale
 ╭─ GROVE STALE · 3 of 8 document(s) behind their code ─────────
 │ docs/dock-design.md  — 49 days behind (12 cited file(s), doc last touched 2026-07-07)
 │     src/lemon.c moved in c9fd8d5 "fix(shell): the compositor decides the bar is gone"
+```
+
+## A whole task without leaving zest
+
+A bug report is a line number, and a fix is a diff. Both ends used to fall outside
+the tool: every verb spoke in symbols, so a stack frame had no way in, and `edit`
+was symbol-addressed, so a change that needed a new file could not be landed whole.
+Both ends are inside now.
+
+```
+$ cargo test 2>&1 | zest pith at -            # every frame of the failure, named
+src/vm.rs:412  in  Vm › step  (function, lines 380-455)
+  sig  fn step(&mut self, budget: u32) -> Result<Halt, Trap>
+→ 412	            self.stack.pop().ok_or(Trap::Underflow)?
+
+$ zest src/vm.rs                              # the file's skeleton, not its 2000 lines
+$ zest pith read src/vm.rs:380-455            # the bytes, when you want the bytes
+```
+
+Then the change lands as one transaction. Ops address code **by symbol** through the
+AST — `body`, `decl`, `insert`, `delete`, `move`, `rename` — and **by path** for
+everything an AST cannot name — `create`, `prepend`, `append`, `lines <path>:A-B`.
+New source goes in a `<<< … >>>` block, verbatim, with nothing to escape.
+
+```
+$ cat plan.txt
+create src/trap.rs
+<<<
+pub enum Trap { Underflow, Overflow }
+>>>
+prepend src/vm.rs
+<<<
+use crate::trap::Trap;
+>>>
+body step
+<<<
+{ /* the fix */ }
+>>>
+move old_helper src/legacy.rs
+
+$ zest pith edit --plan plan.txt --check "cargo test"
+applied + verified: 4 edit(s) across 3 file(s) (check `cargo test` passed)
+```
+
+Every op is resolved to a byte range *before* anything is written, so a wrong name
+aborts with the tree untouched. Then it all lands, the check runs once, and a failure
+restores every file — including deleting a `create`d file and the directories it had
+to make. Nothing partial ever survives.
+
+Afterwards, review your own work at the level you can act on:
+
+```
+$ zest pith changed
+changed since HEAD — 3 file(s), 4 symbol(s) touched
+  step        src/vm.rs:380-455   17 reach it · covered by a test
+  Trap        src/trap.rs:1-1      3 reach it · NO covering test
 ```
 
 ## Orienting in one call

@@ -34,6 +34,11 @@ line are drawn below. Same question → one tool → act.
 | who calls it — and from which function? | `zest pith callers <sym>` | grep gives a line; only the AST knows the function that encloses it |
 | who MUTATES this vs who READS it? | `zest pith writes <sym>` / `zest pith reads <sym>` | an assignment and a read are the same token to grep |
 | the exact body / signature / fields | `zest pith show`/`sig`/`members <sym>` | AST extent — no whole-file Read, no guessing where the body ends |
+| **the error says `file:412` — what IS that?** | `zest pith at <file>:<line>` (or `zest <file>:<line>`) | only the AST knows which definition spans a line; grep can only show you the line again |
+| **a whole panic / traceback / compiler log** | `cargo test 2>&1 \| zest pith at -` | every frame resolved to its symbol in one call |
+| **what is in this file?** | `zest pith outline <file>` (or `zest <file>`) | 2000 lines → its 40 definitions, with spans and signatures |
+| **what did I just change, at symbol level?** | `zest pith changed [--since REF]` | git speaks in line hunks; this names the SYMBOLS, each with blast radius + coverage |
+| **which test covers this?** | `zest pith tests <sym>` | a test name you can run, not "covered: yes" |
 | what is long here, and who would it break? | `zest pith big` | ranked by the AST's own extent + caller counts; a brace counter is a guess |
 | what does this macro/constant come out to? | `zest pith expand 'A + B*2'` | resolves `#define` chains transitively, then evaluates the integer math |
 | is my claim actually true? | `zest pith verify exists\|calls\|writes\|cite …` | an exit code, not a wall of text — and a substring hit never fools it |
@@ -59,9 +64,12 @@ line are drawn below. Same question → one tool → act.
 
 ## Read this before you trust an answer
 
-- **Resolution is by NAME.** Homonyms are merged: a repo-wide `run`, `new`, `main` or
-  `parse` shows every namesake's callers as one set. `zest pith defs <name>` lists the
-  namesakes; `--path <substr>` scopes the sweep. On a common name, scope first.
+- **Homonyms are separate functions, and pith keeps them apart.** The call graph is keyed
+  per definition SITE, and each call resolves to the nearest definition by path — so
+  `run` in six crates is six symbols, not one merged blast radius. What is still on you:
+  a query for a bare ambiguous name answers as the UNION of them and says so
+  (`'run' is defined 18 times … narrow with --path`). Take the hint — `--path <substr>`
+  scopes it, `zest pith defs <name>` lists the namesakes.
 - **`dead` is source-level** — reachable from main/exports/callbacks/tests. It is not
   `#ifdef`- or linker-aware; pair it with `--gc-sections` before deleting anything.
 - **"No match" is an ANSWER** (exit 1), not a failure. Do not re-ask grep hoping for a
@@ -95,6 +103,9 @@ zest grove stale [file.md …]      which docs the code moved on from (git dates
 zest grove check [file.md …]      prove the docs against the code — exit 1 = they lie
       … --api --strict --history  undocumented exports · loose names · deleted vs never-true
 
+zest pith at <file>:<line>        WHICH SYMBOL owns this line (`at -` = scrape a traceback)
+zest pith outline <file|dir>      the skeleton: every definition, its span, its signature
+zest pith read <file>[:A-B]       the file's own bytes, line-numbered — whole or ranged
 zest pith defs|sig|show <sym>     definition site · signature+doc · verbatim body
 zest pith callers|calls|callees <sym>     who calls it · its call sites · what it calls
 zest pith refs|reads|writes <sym>         all references · consumers · mutators
@@ -107,12 +118,16 @@ zest pith grep -E '<regex>'       pattern sweep with a real regex
 zest pith expand '<macro expr>'   resolve #define chains, then evaluate
 zest pith trace <path>            writers vs readers of a FILE, across processes
 zest pith history|cochange <sym>  its commits · files that change with it
+zest pith changed [--since REF]   which SYMBOLS this change touches + blast + coverage
+zest pith tests <sym>             WHICH tests reach it — names you can run
 zest pith bundle 'A B C'          several symbols in one pass
 zest pith verify exists|calls|writes|cite …      PROVE it — exit 1 = REFUTED
 zest pith apply <sym> --body-file F --check '<cmd>'   safe ONE-body edit, auto-rollback
 zest pith edit --plan F --check '<cmd>'   WRITE THE CHANGE — atomic multi-edit:
-      body <sym> / decl <sym> / insert <sym>   one op per line; new code goes in a
-      delete <sym> / rename <old> <new>        <<< … >>> block, verbatim, no escaping
+      by symbol:  body <sym> · decl <sym> · insert <sym> · delete <sym>
+                  move <sym> <path> · rename <old> <new>
+      by path:    create <path> · prepend <path> · append <path> · lines <path>:A-B
+      one op per line; new code goes in a <<< … >>> block, verbatim, no escaping
       … --dry-run to preview · --path on any op to disambiguate a name
 
 zest peel when|blame|suspects <sym>       history of its lines · owners · ranked culprits
@@ -132,7 +147,10 @@ use it on common names) and `--since <ref>` (only what changed since a git ref).
   1 = REFUTED — fix the claim, never ship it.
 - **Never ship prose you did not prove.** After writing any `.md`, `zest grove check
   <file.md>`. It is `pith verify` for documentation.
-- **Never Read a whole file for one symbol** → `zest pith show <sym>`.
+- **Never Read a whole file** — `zest pith show <sym>` for one symbol, `zest pith outline
+  <file>` for the map of a file, `zest pith read <file>:A-B` for a specific range.
+- **Never hand-hunt a line number.** `zest pith at <file>:<line>` names the symbol; pipe
+  the whole panic in with `at -`.
 - **Trust exit codes everywhere:** `0` found/healthy/clean · `1` not-found/refuted/dead ·
   `2` usage error.
 - **Write every change through `zest pith edit`.** Not `sed`, not a line-numbered patch,
@@ -168,16 +186,19 @@ This project ships [zest.md](zest.md). **Any structural question about code — 
 | what IS this codebase? | `zest grove map` — shape, module graph + cycles, core symbols, churn, dead code, RISK, build/test/run |\n\
 | what is this symbol? | `zest <symbol>` — one board: sig, callers, callees, blast radius, tested?, wiring |\n\
 | one precise fact | `zest pith show\\|callers\\|callees\\|members\\|reads\\|writes\\|dead\\|dispatch\\|impact\\|big\\|expand <sym>` |\n\
+| the error says `file:412`? | `zest <file>:<line>` — the symbol that owns it, + code. `zest pith at -` resolves a whole pasted traceback |\n\
+| what is in this file? | `zest <file>` — the skeleton: every definition, span, signature. `zest pith read <file>:A-B` for the raw bytes |\n\
+| what did I just change? | `zest pith changed [--since REF]` — the SYMBOLS the diff lands in, each with blast radius + coverage · `zest pith tests <sym>` names the covering tests |\n\
 | is my claim true? | `zest pith verify exists\\|calls\\|writes\\|cite …` — **exit 1 = you are wrong** |\n\
 | documenting something | `zest grove doc <sym>` for the facts · `zest grove api` for what is undocumented · `zest grove check <file.md>` to prove the prose |\n\
 | when did it break? | `zest peel suspects <sym>`, then `zest peel regress --test '<cmd>'` |\n\
 | is the service up? | `zest rind why <service>` |\n\
-| CHANGING code (any change) | `zest pith edit --plan F --check '<build/test>'` — body/decl/insert/delete/rename across any number of files, resolved to AST byte ranges before a byte is written, all-or-nothing rollback. Not `sed`, not a line-numbered patch |\n\
+| CHANGING code (any change) | `zest pith edit --plan F --check '<build/test>'` — by symbol (body/decl/insert/delete/move/rename) AND by path (create/prepend/append/lines), across any number of files, resolved to byte ranges before a byte is written, all-or-nothing rollback. Not `sed`, not a line-numbered patch |\n\
 | changing one body | `zest pith apply <sym> --body-file F --check '<build/test>'` — same engine, one op |\n\
 \n\
 **Where grep/rg/find are still the right tool:** files zest does not parse (shell, YAML/TOML/JSON, Markdown prose, HTML/CSS, SQL, logs, other languages), finding files by name, and non-identifier text. zest is not a general search engine — a wasted call costs a round-trip like any other.\n\
 \n\
-**Two things that make an answer wrong if ignored:** resolution is by NAME, so homonyms (`run`, `main`, `parse`) merge — scope with `--path`, list them with `zest pith defs <name>`; and `dead` is source-level, not linker-aware. Exit codes are the contract: **0** found/clean · **1** not-found/refuted/dead · **2** usage. \"No match\" is an answer, not a reason to re-ask grep. Never cite a structural fact you have not proved, and never ship a `.md` that `zest grove check` rejects. Full loop: [zest.md](zest.md) or `zest guide`.\n\
+**Two things that make an answer wrong if ignored:** a query for a name defined more than once answers as the UNION of them — pith says so when it happens, so take the hint and scope with `--path` (`zest pith defs <name>` lists the namesakes); and `dead` is source-level, not linker-aware. Exit codes are the contract: **0** found/clean · **1** not-found/refuted/dead · **2** usage. \"No match\" is an answer, not a reason to re-ask grep. Never cite a structural fact you have not proved, and never ship a `.md` that `zest grove check` rejects. Full loop: [zest.md](zest.md) or `zest guide`.\n\
 {}",
         MARK_START, MARK_END
     )

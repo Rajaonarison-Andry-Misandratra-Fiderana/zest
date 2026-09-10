@@ -53,9 +53,12 @@ call is a wasted round-trip.
 
 **Three things that make a zest answer wrong if you ignore them:**
 
-* **Resolution is by NAME.** Homonyms merge — a repo-wide `run` or `main` reports every
-  namesake's callers as one set. `zest pith defs <name>` lists the namesakes,
-  `--path <substr>` scopes the sweep. On a common name, scope first.
+* **Homonyms are separate functions, and the graph keeps them apart** — it is keyed per
+  definition site, and each call resolves to the nearest definition by path, so `run` in
+  six crates is six symbols rather than one merged blast radius. What is left for you: a
+  query for a bare ambiguous name answers as the UNION of them, and says so
+  (`'run' is defined 18 times … narrow with --path`). Take the hint.
+  `zest pith defs <name>` lists the namesakes.
 * **`dead` is source-level** (reachable from main/exports/callbacks/tests), not `#ifdef`-
   or linker-aware. Confirm with `--gc-sections` before deleting.
 * **"No match" is an answer** (exit 1), not a failure — do not re-ask grep hoping for a
@@ -70,6 +73,13 @@ call is a wasted round-trip.
    load-bearing symbols, what churns, what is dead, and **RISK** — the functions that
    are big AND widely reached AND covered by no test. Skip this step only if you
    already know the codebase.
+0b. **YOU HAVE A LINE, NOT A NAME — `zest <file>:<line>`.** A compiler error, a panic
+   frame, a profiler sample and a diff hunk all speak in `file:line`; every other verb
+   speaks in symbols. This is the bridge: it names the definition that owns the line,
+   with the enclosing chain and a window of code. Pipe the whole failure in and get
+   every frame at once: `cargo test 2>&1 | zest pith at -`. And `zest <file>` (no line)
+   is the file's skeleton — every definition, its span, its signature — which is what to
+   run instead of reading two thousand lines.
 1. **FIRST LOOK — `zest magnus <symbol>`.** ONE call = a mind-map (signature + doc,
    callees, callers, blast radius, tested?, last commit, callback wiring, runtime
    state) **plus DECIDE hints** that turn each fact into the next action. Read the
@@ -83,8 +93,17 @@ call is a wasted round-trip.
    a dead one, rename a symbol repo-wide), across as many files as it takes. Resolved to
    AST byte ranges *before* anything is written, so a wrong name aborts with the tree
    untouched; then it all lands at once, the check runs once, and every file is restored
-   if it fails. `zest pith apply <sym> --body-file F` is the one-body shortcut. Never
-   `sed -i`, never a line-numbered patch.
+   if it fails. Ops come in two families — **by symbol** (`body`, `decl`, `insert`,
+   `delete`, `move <sym> <path>`, `rename`) and **by path** (`create`, `prepend`,
+   `append`, `lines <path>:A-B`) — so a change that needs a new module, an import line
+   or a config key lands inside the same transaction instead of beside it. `lines` works
+   on any file, parsed or not; a rolled-back `create` deletes the file and the
+   directories it had to make. `zest pith apply <sym> --body-file F` is the one-body
+   shortcut. Never `sed -i`, never a line-numbered patch.
+4b. **REVIEW YOUR OWN CHANGE — `zest pith changed`.** git reports line hunks; this
+   reports the SYMBOLS they land in, each with how many functions reach it and whether
+   any test does. `zest pith tests <sym>` then names the covering tests — something you
+   can actually run — instead of a yes/no.
 5. **Runtime, not code — `zest rind why <service>`.** If magnus flags a service FAILED,
    fix the _process_ first; don't edit code blind.
 6. **Writing docs — `zest grove doc <symbol>`, then `zest grove check <file.md>`.**
@@ -163,6 +182,23 @@ is exit 0, not an accusation.
 Every command takes an exact identifier `<name>` except `grep`, which takes a pattern
 (literal by default, a real regex with `--regex` / `-E`).
 
+**Read — the bytes, the map, and the line→symbol bridge**
+
+```
+zest pith at      <file>:<line>  WHICH SYMBOL owns this line: the enclosing chain, its
+                                 span, its signature, its doc, and a window of code.
+                                 Takes several sites, so a whole traceback is one call.
+zest pith at      -              scrape the sites out of a panic / traceback / compiler
+                                 log on stdin — `cargo test 2>&1 | zest pith at -`
+zest pith outline <file|dir>     the skeleton: every definition, its line span, its
+                                 signature. Run this instead of reading the file.
+zest pith read    <file>[:A-B]   the file's own bytes, line-numbered, whole or ranged.
+                                 `show <file>:A-B` falls through to it too.
+```
+
+`zest <file>:<line>` and `zest <file>` are the same two calls without the verb — paste a
+frame straight in.
+
 **Locate / extract**
 
 ```
@@ -200,6 +236,12 @@ zest pith trace    <path-substr>    writers vs readers of a FILE PATH, across re
                                     (--root DIR, repeatable) — the cross-process link a
                                     single-repo call graph cannot see
 zest pith reachable <fn>            is fn reachable from an entry point? (exit 1 = dead)
+zest pith changed [--since REF]     which SYMBOLS this change touches (default: everything
+                                    uncommitted), each with its blast radius and whether a
+                                    test covers it. git speaks in line hunks; this speaks
+                                    in symbols, which is the unit you can act on.
+zest pith tests    <fn>             WHICH tests reach it — names you can pass to the test
+                                    runner, not a yes/no. Exit 1 = genuinely untested.
 zest pith grep     <pattern>        literal substring fallback, same output contract.
                                     `--regex` / `-E` enables alternation, char classes
                                     and anchors — so an AUDIT sweep is one zest call:
@@ -236,18 +278,38 @@ new source take a `<<< … >>>` block, so **code goes in verbatim — there is n
 escape**, which is exactly where a JSON patch format goes wrong. Any op takes
 `--path <substr>` to disambiguate a name that is defined more than once.
 
+Ops come in two families. **By symbol**, resolved through the AST:
+
 ```
 body   <sym>          replace the body                      (block)
 decl   <sym>          replace the whole definition          (block)
 insert <sym>          splice new code in after it           (block)
-delete <sym>          remove the whole definition
+delete <sym>          remove the whole definition — its doc block goes with it
+move   <sym> <path>   take the definition out of its file and put it at the end of
+                      another. The body comes from the TREE, never retyped into the
+                      plan: a move that passes through the plan is a rewrite.
 rename <old> <new>    rewrite every AST occurrence of the symbol
 ```
+
+**By path**, for everything an AST cannot name — a new module, an import line, a match
+arm, a table entry, a YAML key:
+
+```
+create  <path>        write a NEW file                      (block)
+prepend <path>        splice at the top — where a `use` / `import` goes   (block)
+append  <path>        splice at the end                     (block)
+lines   <path>:A-B    replace lines A..B verbatim           (block)
+```
+
+`lines` is the escape hatch and works on **any** file, parsed or not, so a config change
+lands inside the same transaction as the code that needs it. A rolled-back `create`
+deletes the file *and* the directories it had to make, so a failed plan leaves nothing
+behind at all.
 
 `rename` is the one to reach for instead of `sed -i`: the spans come from the parse
 tree, so the same word inside a string literal, a comment, or a longer identifier is
 left alone — and a rename onto a name that already exists is refused, not silently
-merged. Resolution is still by NAME, so scope a common one with `--path`.
+merged. Scope a name defined more than once with `--path`.
 
 ```
 $ cat plan.txt
