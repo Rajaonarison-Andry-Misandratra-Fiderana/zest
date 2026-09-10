@@ -51,6 +51,12 @@ call is a wasted round-trip.
   budget; otherwise plain `rg` is right;
 * reading a file you are about to rewrite whole.
 
+**The scope is the PROJECT, not the directory you happen to be in.** Every walk starts
+at the git top-level, so `zest pith callers foo` run from `src/` still finds the callers
+in `tests/`. Paths come back relative to where you stand, so they stay usable as typed.
+`--here` scopes back down to the current directory when the subtree really is the
+question.
+
 **Three things that make a zest answer wrong if you ignore them:**
 
 * **Homonyms are separate functions, and the graph keeps them apart** — it is keyed per

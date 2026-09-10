@@ -529,7 +529,7 @@ fn harvest(src: &str, kind: &'static str, out: &mut std::collections::HashMap<St
 /// worktree that is not a repository, or a file not yet added, still has to count — the
 /// question is whether the name EXISTS, and an unstaged config file exists.
 fn non_source_files() -> Vec<String> {
-    pith::walk::collect_any(std::path::Path::new("."))
+    pith::walk::collect_any(&pith::walk::project_root())
         .into_iter()
         .filter_map(|p| {
             let s = p.to_string_lossy().to_string();

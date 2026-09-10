@@ -301,3 +301,26 @@ fn an_edit_that_does_not_parse_is_refused_before_anything_is_written() {
     assert!(run(&d, &["edit", "--plan", "ok.txt"]).status.success());
     assert!(fs::read_to_string(d.join("src/m.rs")).unwrap().contains("a + b + 1"));
 }
+
+#[test]
+fn a_query_from_a_subdirectory_still_sees_the_whole_project() {
+    let d = repo("root");
+    fs::create_dir_all(d.join("tests")).unwrap();
+    fs::write(d.join("tests/t.rs"), "fn a_test() {\n    add(1, 2);\n}\n").unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git").current_dir(&d).args(args).output().unwrap();
+    };
+    git(&["init", "-q"]);
+
+    // From src/, the caller in tests/ used to be simply absent — which reads as "nothing
+    // calls this", and then as "it is dead". The scope is the project, not the cwd.
+    let sub = d.join("src");
+    let t = stdout(&run(&sub, &["callers", "add"]));
+    assert!(t.contains("a_test"), "the caller outside this directory is found: {}", t);
+    assert!(t.contains("../tests/t.rs"), "and named relative to where I stand: {}", t);
+
+    // …unless the subtree really is the question.
+    let here = stdout(&run(&sub, &["callers", "add", "--here"]));
+    assert!(!here.contains("a_test"), "--here scopes back down: {}", here);
+    assert!(here.contains("helper"), "and still answers within it: {}", here);
+}

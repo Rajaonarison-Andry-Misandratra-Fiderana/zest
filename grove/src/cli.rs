@@ -2,7 +2,6 @@
 //! dispatches `zest grove …` in-process; the standalone `grove` binary is a shim.
 
 use pith::model::Opts;
-use std::path::Path;
 
 const HELP: &str = r#"grove — the whole-repo tool: orient, document, prove the docs
 
@@ -107,7 +106,7 @@ pub fn run(args: &[String]) -> i32 {
 
     // One walk for every verb. `check` needs the code too — that is the whole point of
     // it: the markdown is checked AGAINST this file set.
-    let pairs = pith::walk::collect_pairs(Path::new("."), &opts);
+    let pairs = pith::walk::collect_pairs(&pith::walk::project_root(), &opts);
 
     match verb.as_str() {
         "map" | "board" | "overview" => crate::map::run(&pairs, &opts),

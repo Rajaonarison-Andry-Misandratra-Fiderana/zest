@@ -33,7 +33,7 @@ pub struct SymRange {
 /// about what "the symbol's lines" means.
 pub fn locate(sym: &str) -> Option<SymRange> {
     let opts = pith::model::Opts::default();
-    let pairs = pith::walk::collect_pairs(std::path::Path::new("."), &opts);
+    let pairs = pith::walk::collect_pairs(&pith::walk::project_root(), &opts);
     let locs = pith::query::locate_symbol(&pairs, sym);
     let loc = locs.iter().find(|d| !d.is_proto).or_else(|| locs.first())?;
     Some(SymRange {
@@ -48,7 +48,7 @@ pub fn locate(sym: &str) -> Option<SymRange> {
 /// `sym` can come from (the call site changed, not the callee).
 pub fn caller_files(sym: &str) -> Vec<String> {
     let opts = pith::model::Opts::default();
-    let pairs = pith::walk::collect_pairs(std::path::Path::new("."), &opts);
+    let pairs = pith::walk::collect_pairs(&pith::walk::project_root(), &opts);
     let g = pith::query::build_graph(&pairs);
     let mut files: Vec<String> = g.callers(sym).into_iter().map(|(_, p, _)| p).collect();
     files.sort();

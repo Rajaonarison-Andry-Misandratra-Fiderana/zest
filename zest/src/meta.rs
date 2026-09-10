@@ -73,6 +73,9 @@ line are drawn below. Same question → one tool → act.
   scopes it, `zest pith defs <name>` lists the namesakes.
 - **`dead` is source-level** — reachable from main/exports/callbacks/tests. It is not
   `#ifdef`- or linker-aware; pair it with `--gc-sections` before deleting anything.
+- **Scope is the PROJECT, not your cwd.** Walks start at the git top-level, so an answer
+  from a subdirectory is not silently missing the rest of the repo. `--here` scopes back
+  down; `--path <substr>` scopes by name.
 - **"No match" is an ANSWER** (exit 1), not a failure. Do not re-ask grep hoping for a
   different one.
 - **`peel regress` refuses a dirty tree** (exit 2) — a bisect checks commits out. Commit

@@ -9,7 +9,6 @@ use pith::query::{self, Cmd};
 use pith::{verbs, walk};
 use rayon::prelude::*;
 use rind::probe::State;
-use std::path::Path;
 use std::process::Command;
 
 pub fn gather(name: &str, with_runtime: bool) -> Facts {
@@ -26,7 +25,7 @@ pub fn gather(name: &str, with_runtime: bool) -> Facts {
 
     let opts = Opts::default();
     // ONE walk + read of the tree; every code fact below is derived from this.
-    let pairs = walk::collect_pairs(Path::new("."), &opts);
+    let pairs = walk::collect_pairs(&walk::root(&opts), &opts);
 
     // ONE call-graph build (content-hash cached, parallel) — the expensive pass, shared
     // by callees/callers/blast/reachable instead of being redone per subprocess.
@@ -227,5 +226,5 @@ fn repo_declares(name: &str) -> bool {
     }
     let unit = format!("{}.service", name);
     let mut budget = 4000usize;
-    walk(std::path::Path::new("."), name, &unit, 0, &mut budget)
+    walk(&pith::walk::project_root(), name, &unit, 0, &mut budget)
 }

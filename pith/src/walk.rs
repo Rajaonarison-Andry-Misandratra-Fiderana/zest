@@ -40,6 +40,51 @@ fn walker(root: &std::path::Path) -> ignore::Walk {
         .build()
 }
 
+/// The directory every walk starts from: the git top-level, expressed RELATIVE to the
+/// current one (`.` when they are the same, `../..` from two levels down).
+///
+/// Answering from the current directory was a silent wrong answer waiting to happen. Run
+/// `pith callers foo` from `src/` and the callers in `tests/` are simply not there — not
+/// reported as out of scope, just absent, which reads as "nothing calls this" and then as
+/// "it is dead". A structural question is about the project, so the project is the scope.
+///
+/// Relative rather than absolute on purpose: every label a verb prints, and every path
+/// `edit` writes to, stays usable from where the caller actually stands.
+pub fn project_root() -> PathBuf {
+    let out = match Command::new("git").args(["rev-parse", "--show-toplevel"]).output() {
+        Ok(o) if o.status.success() => o,
+        _ => return PathBuf::from("."),
+    };
+    let top = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    let cwd = match std::env::current_dir() {
+        Ok(c) => c,
+        Err(_) => return PathBuf::from("."),
+    };
+    // How many levels up the toplevel sits. `strip_prefix` the other way round: cwd is
+    // always at or below it inside a repo.
+    match cwd.strip_prefix(&top) {
+        Ok(rel) => {
+            let up = rel.components().count();
+            if up == 0 {
+                PathBuf::from(".")
+            } else {
+                PathBuf::from(vec![".."; up].join("/"))
+            }
+        }
+        Err(_) => PathBuf::from("."),
+    }
+}
+
+/// `project_root()`, unless `--here` asked for the current directory instead. The
+/// deliberate scope-down: sometimes a subtree really is the question.
+pub fn root(opts: &Opts) -> PathBuf {
+    if opts.here {
+        PathBuf::from(".")
+    } else {
+        project_root()
+    }
+}
+
 fn is_supported(p: &std::path::Path) -> bool {
     p.extension()
         .and_then(|e| e.to_str())

@@ -88,6 +88,9 @@ OPTIONS
     --path <substr>      restrict to paths containing <substr>
     --json               JSONL output (one object per line, trailing {"more":N})
     --regex, -E          grep: treat <pattern> as a regex (default is literal)
+    --here               search from the CURRENT directory, not the project root
+                         (default: the git top-level, so an answer from a subdirectory
+                         is not silently missing the rest of the repo)
     --body-file F        apply: file with the replacement body (or pipe on stdin)
     --plan F             edit: file with the edit plan ("-" or omitted = stdin)
     --check "cmd"        apply/edit: run cmd after the edit; roll back on non-zero exit
@@ -209,6 +212,7 @@ pub fn run(args: &[String]) -> i32 {
             }
             "--json" => opts.json = true,
             "--regex" | "-E" => opts.regex = true,
+            "--here" => opts.here = true,
             "--plan" => {
                 i += 1;
                 opts.plan = args.get(i).cloned();
@@ -269,7 +273,7 @@ pub fn run(args: &[String]) -> i32 {
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
     if matches!(cmd_name.as_str(), "verify" | "apply" | "edit" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace" | "big" | "long" | "changed" | "diff" | "tests" | "covers" | "ctx" | "context") {
-        let pairs = walk::collect_pairs(Path::new("."), &opts);
+        let pairs = walk::collect_pairs(&walk::root(&opts), &opts);
         let code = match cmd_name.as_str() {
             "symbols" | "sym" => match positional.first() {
                 Some(sub) => verbs::run_symbols(&pairs, sub, &opts),
@@ -413,8 +417,8 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
 
-    let root = Path::new(".");
-    let files = walk::collect(root, &opts);
+    let root = walk::root(&opts);
+    let files = walk::collect(&root, &opts);
     let n_files = files.len();
 
     // `reads` is `refs` minus `writes`: every place the symbol is CONSUMED. Two passes
@@ -524,7 +528,7 @@ fn collect_hits(
 /// (a typo is usually a prefix/substring of the real name) and print them to stderr as a
 /// "did you mean". Best-effort: re-reads the tree, but only when a query already failed.
 fn suggest_near_misses(name: &str, opts: &model::Opts) {
-    let pairs = walk::collect_pairs(Path::new("."), opts);
+    let pairs = walk::collect_pairs(&walk::root(opts), opts);
     let mut names: Vec<String> = query::find_symbols(&pairs, name, false).into_iter().map(|s| s.name).collect();
     names.sort();
     names.dedup();
@@ -544,7 +548,7 @@ fn suggest_near_misses(name: &str, opts: &model::Opts) {
 /// the whole-project direct-call graph once, then traverse it.
 fn run_graph(cmd: &str, positional: &[String], opts: &model::Opts) -> i32 {
     // collect_pairs applies the size cap (skips generated/vendored monsters).
-    let pairs = walk::collect_pairs(Path::new("."), opts);
+    let pairs = walk::collect_pairs(&walk::root(opts), opts);
     let g = query::build_graph(&pairs);
     for n in positional.iter().take(2) {
         verbs::note_homonyms(&g, n, opts);
