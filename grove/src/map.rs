@@ -136,7 +136,10 @@ impl Attribution {
         for d in defs {
             *def_count.entry(d.name.as_str()).or_insert(0) += 1;
         }
-        let src_of: HashMap<&str, &str> = pairs.iter().map(|(p, s, _)| (p.as_str(), s.as_str())).collect();
+        // Split every file into lines ONCE. Looking a call site's line up with
+        // `lines().nth()` rescanned that file from byte zero for every edge in it, which
+        // is what made a 3000-file board take seconds instead of milliseconds.
+        let src_of: HashMap<&str, Vec<&str>> = pairs.iter().map(|(p, s, _)| (p.as_str(), s.lines().collect())).collect();
 
         // (unqualified, qualified) call sites per callee.
         let mut sites: HashMap<&str, (usize, usize)> = HashMap::new();
@@ -187,13 +190,9 @@ impl Attribution {
 ///
 /// A lowercase `::` qualifier is a module path and does not count: `query::build_graph`
 /// is the very function the graph resolved, while `Vec::new` is somebody else's.
-fn qualified_call(src_of: &HashMap<&str, &str>, path: &str, line: usize, name: &str) -> bool {
-    let src = match src_of.get(path) {
-        Some(s) => *s,
-        None => return false,
-    };
-    let text = match src.lines().nth(line.saturating_sub(1)) {
-        Some(t) => t,
+fn qualified_call(lines_of: &HashMap<&str, Vec<&str>>, path: &str, line: usize, name: &str) -> bool {
+    let text = match lines_of.get(path).and_then(|ls| ls.get(line.saturating_sub(1))) {
+        Some(t) => *t,
         None => return false,
     };
     let mut from = 0usize;
@@ -357,9 +356,16 @@ fn core_symbols(g: &Graph, at: &Attribution, n: usize) -> Vec<Ranked> {
             back.entry(to).or_default().insert(from);
         }
     }
-    let mut out: Vec<Ranked> = back
-        .keys()
-        .copied()
+    // The shortlist this function's contract promises, and did not keep: a transitive
+    // walk PER DEFINITION is quadratic, and on a few thousand symbols it dominated the
+    // whole board. Direct dependents rank the plausible candidates; only those are
+    // expanded. The board shows ten, so the shortlist is two orders of magnitude of slack.
+    let mut cands: Vec<&str> = back.keys().copied().collect();
+    cands.sort_by(|a, b| back[b].len().cmp(&back[a].len()).then_with(|| a.cmp(b)));
+    cands.truncate((n * 20).max(64));
+
+    let mut out: Vec<Ranked> = cands
+        .into_iter()
         .map(|name| {
             // Transitive dependents: how much of the codebase is downstream of this.
             let mut seen: HashSet<&str> = HashSet::new();

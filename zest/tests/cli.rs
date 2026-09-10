@@ -237,3 +237,20 @@ fn every_tool_states_its_version() {
         }
     }
 }
+
+/// Piping a board into `head` is how anyone reads the top of one. Rust ignores SIGPIPE,
+/// so the print macros panicked on the closed pipe: `zest grove map | head` exited 101
+/// with a backtrace instead of stopping quietly.
+#[test]
+fn a_closed_pipe_is_not_a_crash() {
+    for cmd in ["grove map", "grove api", "pith files", "pith symbols run"] {
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(format!("{} {} | head -2", bin(), cmd))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("panicked"), "`{}` panicked on a closed pipe: {}", cmd, err);
+        assert!(!err.contains("Broken pipe"), "`{}` complained about the pipe: {}", cmd, err);
+    }
+}

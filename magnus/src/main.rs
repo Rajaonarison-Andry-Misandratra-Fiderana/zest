@@ -4,6 +4,7 @@
 //! DECIDE hints that turn facts into the next move. One read, then act.
 
 fn main() {
+    pith::restore_sigpipe();
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(magnus::cli::run(&args));
 }

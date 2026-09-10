@@ -61,6 +61,12 @@ pub fn run(pairs: &Files, args: &[String], opts: &Opts) -> i32 {
         }
     }
 
+    // Candidates first, reach second. Transitive reach is a reverse BFS per symbol, so
+    // computing it inline made the pass quadratic in the size of the public surface —
+    // fine for the hundred-odd exports of a normal repo, minutes for a workspace that
+    // marks everything `pub`. Past the cap, the cheap exact number is reported instead
+    // of an expensive one, and the header says which is being shown.
+    const EXACT_REACH_MAX: usize = 400;
     let mut entries: Vec<Entry> = Vec::new();
     for d in &docs {
         if d.is_proto || !d.exported {
@@ -77,16 +83,20 @@ pub fn run(pairs: &Files, args: &[String], opts: &Opts) -> i32 {
             continue;
         }
         let unique = homonyms.get(d.name.as_str()).copied().unwrap_or(1) == 1 && attrib.has(&d.name);
-        let reach = if unique { g.impact(&d.name).0.len() } else { g.callers(&d.name).len() };
         entries.push(Entry {
             name: d.name.clone(),
             path: d.path.clone(),
             line: d.line,
             sig: d.sig.clone(),
             documented: d.doc.is_some(),
-            reach,
+            reach: 0,
             unique,
         });
+    }
+    let transitive = entries.len() <= EXACT_REACH_MAX;
+    for e in entries.iter_mut() {
+        e.reach = if e.unique && transitive { g.impact(&e.name).0.len() } else { g.callers(&e.name).len() };
+        e.unique = e.unique && transitive;
     }
     // Deduplicate: a header + implementation pair is one API entry, not two.
     entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));

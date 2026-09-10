@@ -600,13 +600,17 @@ fn line_numbered(node: Node, src: &[u8]) -> String {
     let s = std::str::from_utf8(src).unwrap_or("");
     let start = node.start_position().row;
     let end = node.end_position().row;
+    // Split ONCE. `lines().nth(row)` inside this loop rescanned the whole file for every
+    // line of the body: a 400-line function in a 5000-line file cost two million lines
+    // of scanning to print four hundred.
+    let all: Vec<&str> = s.lines().collect();
     let mut out = String::new();
     for (n, row) in (start..=end).enumerate() {
         if n >= MAX {
             out.push_str(&format!("… +{} more lines (body truncated)\n", end - start + 1 - MAX));
             break;
         }
-        out.push_str(&format!("{}\t{}\n", row + 1, s.lines().nth(row).unwrap_or("")));
+        out.push_str(&format!("{}\t{}\n", row + 1, all.get(row).copied().unwrap_or("")));
     }
     out
 }

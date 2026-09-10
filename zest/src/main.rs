@@ -79,6 +79,8 @@ EXAMPLES
 const GUIDE: &str = include_str!("../../USAGE.md");
 
 fn main() {
+    // A Unix tool dies quietly when its reader goes away; Rust's default would panic.
+    pith::restore_sigpipe();
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.is_empty() || raw[0] == "-h" || raw[0] == "--help" || raw[0] == "help" {
         print!("{}", HELP);

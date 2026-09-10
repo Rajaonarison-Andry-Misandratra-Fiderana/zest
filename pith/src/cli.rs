@@ -173,12 +173,7 @@ EXAMPLES
 /// Run pith with `args` (everything after the `pith` program/subcommand name).
 /// Returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
-    // Restore default SIGPIPE so `pith … | head` (or any early-closing pipe) exits
-    // quietly like a normal Unix tool instead of panicking on a broken-pipe write.
-    #[cfg(unix)]
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
+    crate::restore_sigpipe();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         print!("{}", HELP);
         return if args.is_empty() { 2 } else { 0 };
