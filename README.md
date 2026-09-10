@@ -200,6 +200,26 @@ functions that are long *and* widely reached *and* covered by no test. Each of
 those facts is available on its own. Their intersection is the list that tells
 you what to fix first, and nothing assembles it by grepping.
 
+## What it costs at scale
+
+Indexless means every call pays for the walk, so the question is what that costs
+when the tree is big. Measured on a synthetic 3,001-file Rust tree of 24,000
+functions, best of three, warm:
+
+| Call | Time |
+|---|---|
+| `pith at <file>:<line>` · `pith outline <file>` | 10 ms |
+| `pith files` | 31 ms |
+| `pith dead` | 172 ms |
+| `pith impact <sym>` · `pith ctx <sym>` | ~230 ms |
+| `pith big` | 487 ms |
+| `grove map` | 544 ms |
+| `grove api` | 699 ms |
+
+The two single-file verbs are flat: `at` and `outline` parse only the file they
+were given, so a traceback with eight frames costs eight small parses rather than
+eight sweeps. Everything else is a whole-tree pass, kept honest by a content-hash
+parse cache that can never go stale — identical bytes, identical extraction.
 ## Benchmarks
 
 grep wins on raw speed. That turns out not to be the number that matters.
