@@ -9,6 +9,37 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Directories that are never a project's own source, whatever the language.
+///
+/// `.gitignore` normally handles these — but only inside a git repository, and an agent
+/// is often dropped into a directory that is not one. Without this, a checkout with a
+/// `.venv` alongside it walks twenty thousand third-party files and a one-second query
+/// becomes a ten-minute one. Deliberately narrow: only names that are unambiguously
+/// dependency or tool caches. `target/`, `build/`, `dist/` and `vendor/` are NOT here —
+/// they hold real source often enough that skipping them by name would lose answers.
+const NEVER_SOURCE: &[&str] = &[
+    ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache",
+    ".pytest_cache", ".ruff_cache", ".tox", "site-packages", ".next", ".nuxt", ".svelte-kit",
+    "bower_components", ".gradle", ".terraform", "Pods", ".cargo", ".rustup", ".stack-work",
+    ".dart_tool", ".parcel-cache", ".turbo", ".yarn", ".pnpm-store", ".gems", "DerivedData",
+];
+
+/// A walker that ignores what no project owns.
+///
+/// `hidden(false)` keeps dotted source visible; `require_git(false)` is the fix that
+/// matters — the `ignore` crate honours `.gitignore` only inside a repository by
+/// default, so a project's own ignore file was being thrown away in exactly the
+/// directories that needed it most.
+fn walker(root: &std::path::Path) -> ignore::Walk {
+    WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(|d| {
+            !d.file_name().to_str().map(|n| NEVER_SOURCE.contains(&n)).unwrap_or(false)
+        })
+        .build()
+}
+
 fn is_supported(p: &std::path::Path) -> bool {
     p.extension()
         .and_then(|e| e.to_str())
@@ -21,7 +52,7 @@ pub fn collect(root: &std::path::Path, opts: &Opts) -> Vec<PathBuf> {
     let since_set = opts.since.as_ref().and_then(|r| changed_since(root, r));
 
     let mut out = Vec::new();
-    for dent in WalkBuilder::new(root).hidden(false).build().flatten() {
+    for dent in walker(root).flatten() {
         let p = dent.path();
         if !p.is_file() || !is_supported(p) {
             continue;
@@ -48,7 +79,7 @@ pub fn collect(root: &std::path::Path, opts: &Opts) -> Vec<PathBuf> {
 /// way, so a vendored blob or a build directory is never harvested.
 pub fn collect_any(root: &std::path::Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for dent in WalkBuilder::new(root).hidden(false).build().flatten() {
+    for dent in walker(root).flatten() {
         let p = dent.path();
         if p.is_file() {
             out.push(p.to_path_buf());

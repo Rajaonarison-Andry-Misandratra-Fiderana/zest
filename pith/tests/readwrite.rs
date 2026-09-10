@@ -231,3 +231,26 @@ fn at_scrapes_the_sites_out_of_a_pasted_traceback() {
     assert!(t.contains("in  helper"), "resolved the bare frame: {}", t);
     assert!(!t.contains("1.2:3"), "prose is not a frame: {}", t);
 }
+
+#[test]
+fn the_walk_skips_what_no_project_owns() {
+    let d = std::env::temp_dir().join("pith_walk_skips");
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(d.join("src")).unwrap();
+    fs::create_dir_all(d.join(".venv/lib")).unwrap();
+    fs::create_dir_all(d.join("node_modules/pkg")).unwrap();
+    fs::create_dir_all(d.join("generated")).unwrap();
+    fs::write(d.join("src/m.rs"), "pub fn mine() {}\n").unwrap();
+    fs::write(d.join(".venv/lib/dep.py"), "def vendored_thing():\n    pass\n").unwrap();
+    fs::write(d.join("node_modules/pkg/i.js"), "function packaged_thing() {}\n").unwrap();
+    fs::write(d.join("generated/g.rs"), "pub fn generated_thing() {}\n").unwrap();
+    // NOT a git repo — which is exactly when this used to go wrong: the walker honoured
+    // .gitignore only inside a repository, so a twenty-thousand-file .venv got parsed.
+    fs::write(d.join(".gitignore"), "generated/\n").unwrap();
+
+    let t = stdout(&run(&d, &["symbols", "thing"]));
+    assert!(!t.contains("vendored_thing"), "a .venv is never the project's source: {}", t);
+    assert!(!t.contains("packaged_thing"), "nor is node_modules: {}", t);
+    assert!(!t.contains("generated_thing"), ".gitignore must apply outside a repo too: {}", t);
+    assert!(stdout(&run(&d, &["symbols", "mine"])).contains("mine"), "and the real source is still found");
+}
