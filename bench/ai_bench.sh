@@ -12,7 +12,7 @@ MODEL="${MODEL:-claude-opus-4-8}"
 REPS="${REPS:-2}"
 echo "task,arm,rep,num_turns,input_tokens,cache_read,output_tokens,total_ctx_tokens,cost_usd,duration_ms,result_snippet" > "$CSV"
 
-ZEST_SYS="The CLIs magnus/pith/rind/peel/grove ('zest') are installed and on PATH — deterministic AST+git tools. PREFER them over grep/find/Read for any structural code question. 'zest <symbol>' = full board (sig, callers, callees, blast radius, tested?). 'zest pith callers|callees|show|impact|members <fn>', 'zest pith verify exists <sym>'. 'zest grove map' = the whole repo in one board (modules, dependencies, cycles, core symbols, and the big/widely-reached/untested list). 'zest grove doc <sym>' = the facts to document a symbol. 'zest grove check <file.md>' = which symbols a markdown file cites that do not exist. One call answers most questions."
+ZEST_SYS="The CLIs magnus/pith/rind/peel/grove ('zest') are installed and on PATH — deterministic AST+git tools. PREFER them over grep/find/Read for any structural code question. 'zest <symbol>' = full board (sig, callers, callees, blast radius, tested?). 'zest pith callers|callees|show|impact|members <fn>', 'zest pith verify exists <sym>'. 'zest grove map' = the whole repo in one board (modules, dependencies, cycles, core symbols, and the big/widely-reached/untested list). 'zest grove doc <sym>' = the facts to document a symbol. 'zest grove check <file.md>' = which symbols a markdown file cites that do not exist. 'zest <file>:<line>' = which symbol owns that line. 'zest <file>' = that file's skeleton (every definition, span, signature) — run it instead of reading the file. 'zest pith ctx <sym>' = the body plus every helper's signature plus every caller, in ONE call. 'zest pith tests <sym>' = which tests reach it. One call answers most questions."
 BASE_SYS="Use ONLY standard Unix tools (grep, find, sed, cat, wc) and file reading. The tools magnus/pith/rind/peel/grove/zest are OFF-LIMITS for this task."
 
 declare -A TASKS=(
@@ -24,6 +24,10 @@ declare -A TASKS=(
   # way to one — which is exactly the loop being measured.
   [D]="Describe the architecture of this repository: its modules, which module depends on which, and name the three functions most at risk (long, widely depended on, and covered by no test). Be specific."
   [E]="Read README.md and report every symbol it names in backticks that does NOT exist in this codebase. If there are none, say so."
+  # F is the line-to-symbol bridge — the shape every panic, compiler error and diff hunk
+  # arrives in. The baseline has to open the file and count braces to find the enclosing
+  # definition; zest answers it as a single lookup.
+  [F]="A crash report points at pith/src/query.rs line 800. Which function contains that line, what is its exact signature, and which functions does it call?"
 )
 
 run() { # task arm rep sys prompt

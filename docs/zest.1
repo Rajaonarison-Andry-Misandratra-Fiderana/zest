@@ -21,7 +21,12 @@ If the first argument is not a known tool it is taken as a symbol and routed to
 .BR magnus ,
 so
 .B zest ws_collapse
-is the shortest possible FIRST LOOK.
+is the shortest possible FIRST LOOK. A first argument that is a
+.I file:line
+goes to
+.BR "pith at" ,
+and a bare existing file to
+.BR "pith outline" .
 .SH TOOLS
 .TP
 .B grove \fIcmd\fR
@@ -56,8 +61,25 @@ test coverage, callback wiring, last change, runtime state \(em plus DECIDE hint
 turn each fact into the next action.
 .TP
 .B pith \fIcmd name\fR
-Locate \(bu extract \(bu prove \(bu edit. Languages: C, C++, Rust, JavaScript,
-TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#. Commands:
+Read \(bu locate \(bu prove \(bu write. Languages: C, C++, Rust, JavaScript,
+TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#.
+.BR at " \fIfile:line\fR:"
+which symbol owns that line \(em the bridge from a compiler error, a panic frame or a
+diff hunk to a name every other verb understands.
+.B at \-
+scrapes the sites out of a traceback on standard input.
+.BR outline " \fIfile|dir\fR:"
+the skeleton \(em every definition, its line span, its signature.
+.BR read " \fIfile[:A\-B]\fR:"
+the file's own bytes, line\-numbered, whole or ranged.
+.BR ctx " \fIsymbol\fR:"
+everything needed to CHANGE it \(em the body, the signature and doc of every helper it
+calls, every caller, the blast radius \(em in one call.
+.BR changed " [\fB\-\-since\fR \fIref\fR]:"
+which SYMBOLS a change touches, each with its blast radius and test coverage.
+.BR tests " \fIsymbol\fR:"
+which tests reach it \(em names you can run.
+Also:
 .BR defs ", " sig ", " refs ", " callers ", " calls ", " callees ", " writes ", "
 .BR reads ", " members ", " show ", " bundle ", " dispatch ", " path ", " impact ", "
 .BR grep ", " brief ", " symbols ", " expand ", " trace ", " big ", " verify ", "
@@ -97,19 +119,26 @@ else (shell, YAML, prose, logs, finding files by name) belongs to
 .BR grep (1)
 and
 .BR find (1).
-Two limits: the call graph resolves by NAME, so homonyms merge (scope with \fB\-\-path\fR),
-and
+Two limits: a query for a name defined more than once answers as the UNION of them
+(pith says when this happens \(em scope with \fB\-\-path\fR), and
 .B dead
-is source\-level, not \fB#ifdef\fR\- or linker\-aware.
+is source\-level, not \fB#ifdef\fR\- or linker\-aware. The scope of every walk is the
+git top\-level, not the current directory;
+.B \-\-here
+scopes back down.
 .SH THE LOOP
 .nf
 0. NEW REPO     zest grove map           \(-> what IS this codebase, one board
 1. FIRST LOOK   zest <symbol>            \(-> the decision board, then act
 2. locate       zest pith <cmd> <name>   one narrow question, one tool
 3. prove        zest pith verify \&...      exit 1 = REFUTED = you are wrong
-4. edit         zest pith edit \-\-plan F   the whole change at once: body/decl/insert/
-                                         delete/rename across files, AST\-located,
-                                         one check, every file rolled back if it fails
+3b. read        zest <file>:<line>       which symbol owns it (zest <file> = the skeleton)
+4. edit         zest pith ctx <sym>      everything the change needs, in one call, then
+                zest pith edit \-\-plan F   the whole change at once: by symbol (body/
+                                         decl/insert/delete/move/rename) and by path
+                                         (create/prepend/append/lines), one check,
+                                         every file rolled back if it fails
+4b. review      zest pith changed        the symbols you touched + their coverage
 5. runtime      zest rind why <service>  fix the process first if it is dead
 6. since when   zest peel suspects <sym>  "it used to work" is a git question
 7. document     zest grove doc <sym>     \(-> write it, then zest grove check <f.md>
@@ -127,6 +156,9 @@ Usage error.
 .SH EXAMPLES
 .nf
 zest ws_collapse
+zest src/vm.rs:412
+cargo test 2>&1 | zest pith at \-
+zest pith ctx resize
 zest pith brief resize
 zest pith verify calls parse emit
 zest rind why lemond
