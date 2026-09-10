@@ -348,3 +348,20 @@ fn a_query_from_a_subdirectory_still_sees_the_whole_project() {
     assert!(!here.contains("a_test"), "--here scopes back down: {}", here);
     assert!(here.contains("helper"), "and still answers within it: {}", here);
 }
+
+#[test]
+fn files_is_the_cheap_index_and_says_what_is_in_scope() {
+    let d = repo("files");
+    fs::write(d.join("src/other.rs"), "fn z() {}\n").unwrap();
+    fs::write(d.join("notes.txt"), "not source\n").unwrap();
+    let t = stdout(&run(&d, &["files"]));
+    assert!(t.contains("src/m.rs") && t.contains("src/other.rs"), "lists the source: {}", t);
+    assert!(!t.contains("notes.txt"), "and only what it parses: {}", t);
+    assert!(t.contains("Rust"), "with the language: {}", t);
+
+    assert!(stdout(&run(&d, &["files", "other"])).contains("other.rs"), "filters by substring");
+    // "no match" on a filter is an answer with the scope in it, not a dead end.
+    let miss = run(&d, &["files", "nowhere"]);
+    assert_eq!(miss.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&miss.stderr).contains("2 seen"), "{}", String::from_utf8_lossy(&miss.stderr));
+}

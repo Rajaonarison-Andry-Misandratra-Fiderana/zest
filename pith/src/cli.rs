@@ -36,6 +36,8 @@ COMMANDS
     show   <name>        the verbatim, line-numbered body of a symbol (kills a Read)
     read   <file>[:A-B]  the file's own bytes, line-numbered — whole file or one range
     outline <file|dir>   the skeleton: every definition, its span, its signature
+    files  [<substr>]    every source file the walk sees, with size and language — the
+                         cheap index, and the way to check what is in scope at all
     at     <file>:<line> which symbol owns this line? (compiler error / traceback →
                          symbol; takes several sites at once, so a whole trace is 1 call.
                          `at -` scrapes the sites out of a panic/traceback on stdin)
@@ -273,7 +275,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
-    if matches!(cmd_name.as_str(), "verify" | "apply" | "edit" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace" | "big" | "long" | "changed" | "diff" | "tests" | "covers" | "ctx" | "context") {
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "edit" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace" | "big" | "long" | "changed" | "diff" | "tests" | "covers" | "ctx" | "context" | "files" | "ls") {
         let pairs = walk::collect_pairs(&walk::root(&opts), &opts);
         let code = match cmd_name.as_str() {
             "symbols" | "sym" => match positional.first() {
@@ -290,6 +292,7 @@ pub fn run(args: &[String]) -> i32 {
                     2
                 }
             },
+            "files" | "ls" => read::run_files(&pairs, positional.first().map(|s| s.as_str()), &opts),
             "changed" | "diff" => review::run_changed(&pairs, &opts),
             "tests" | "covers" => match positional.first() {
                 Some(sym) => review::run_tests(&pairs, sym, &opts),

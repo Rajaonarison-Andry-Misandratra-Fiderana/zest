@@ -551,3 +551,61 @@ pub fn run_ctx(pairs: &[(String, String, Lang)], sym: &str, opts: &Opts) -> i32 
 fn shared_prefix(a: &str, b: &str) -> usize {
     a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).count()
 }
+
+/// `files [<substr>]` — every source file the walk actually sees, with its size.
+///
+/// Two jobs. It is the file-level index `outline` is too heavy to be for a large tree.
+/// And it makes the walk's scope inspectable: when a query says "no match", the first
+/// question is whether the file was ever looked at, and until now nothing could answer
+/// that from inside the tool.
+pub fn run_files(pairs: &[(String, String, Lang)], needle: Option<&str>, opts: &Opts) -> i32 {
+    let mut rows: Vec<(&str, usize, &str)> = pairs
+        .iter()
+        .filter(|(p, _, _)| needle.map(|n| p.contains(n)).unwrap_or(true))
+        .map(|(p, src, l)| (p.as_str(), src.lines().count(), lang_name(*l)))
+        .collect();
+    if rows.is_empty() {
+        match needle {
+            Some(n) => eprintln!("pith files: no source file under the project root has '{}' in its path ({} seen)", n, pairs.len()),
+            None => eprintln!("pith files: the walk found no source file pith parses under the project root"),
+        }
+        return 1;
+    }
+    rows.sort();
+    if opts.count {
+        println!("{}", rows.len());
+        return 0;
+    }
+    let total: usize = rows.iter().map(|(_, n, _)| n).sum();
+    if !opts.json {
+        println!("{} file(s), {} lines", rows.len(), total);
+    }
+    for (p, n, lang) in rows.iter().take(opts.budget) {
+        if opts.json {
+            println!(r#"{{"path":{},"lines":{},"lang":"{}"}}"#, jstr(p), n, lang);
+        } else {
+            println!("  {:>6}L  {:<12} {}", n, lang, p);
+        }
+    }
+    if rows.len() > opts.budget {
+        println!("… +{} more (raise --budget, or narrow with a substring)", rows.len() - opts.budget);
+    }
+    0
+}
+
+fn lang_name(l: Lang) -> &'static str {
+    match l {
+        Lang::C => "C",
+        Lang::Cpp => "C++",
+        Lang::Rust => "Rust",
+        Lang::Js => "JavaScript",
+        Lang::Ts => "TypeScript",
+        Lang::Tsx => "TSX",
+        Lang::Php => "PHP",
+        Lang::Py => "Python",
+        Lang::Go => "Go",
+        Lang::Java => "Java",
+        Lang::Ruby => "Ruby",
+        Lang::Cs => "C#",
+    }
+}

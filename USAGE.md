@@ -198,6 +198,9 @@ zest pith at      -              scrape the sites out of a panic / traceback / c
                                  log on stdin — `cargo test 2>&1 | zest pith at -`
 zest pith outline <file|dir>     the skeleton: every definition, its line span, its
                                  signature. Run this instead of reading the file.
+zest pith files   [<substr>]     every source file the walk sees, with size and language
+                                 — the cheap index, and the way to check what is in
+                                 scope at all when a query says "no match"
 zest pith read    <file>[:A-B]   the file's own bytes, line-numbered, whole or ranged.
                                  `show <file>:A-B` falls through to it too.
 ```
