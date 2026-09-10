@@ -266,7 +266,8 @@ pub fn run_apply(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     // in edit.rs. Without this, replacing a Python body indents it twice.
     let start = {
         let ls = orig[..span.0].rfind('\n').map(|i| i + 1).unwrap_or(0);
-        if !opts.use_decl && orig[ls..span.0].chars().all(|c| c == ' ' || c == '\t') { ls } else { span.0 }
+        let brace = orig[span.0..].starts_with('{');
+        if !opts.use_decl && !brace && orig[ls..span.0].chars().all(|c| c == ' ' || c == '\t') { ls } else { span.0 }
     };
     let spliced = format!("{}{}{}", &orig[..start], newtext, &orig[span.1..]);
 

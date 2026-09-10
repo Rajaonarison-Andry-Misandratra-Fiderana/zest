@@ -15,19 +15,35 @@ use std::process::Command;
 
 type Files = [(String, String, Lang)];
 
+/// What a diff did, in the two shapes that matter to a symbol-level report: the new-side
+/// line ranges of every file that still exists, and the paths of the ones that do not.
+type Diff = (BTreeMap<String, Vec<(usize, usize)>>, Vec<String>);
+
 /// New-side line ranges per file, from `git diff -U0`. Untracked files are folded in
 /// whole, because "not in git yet" is the most common shape of a new file an agent
 /// just wrote and the one a plain `git diff` silently omits.
-fn changed_ranges(gitref: &str) -> Option<BTreeMap<String, Vec<(usize, usize)>>> {
+fn changed_ranges(gitref: &str) -> Option<Diff> {
     let out = Command::new("git").args(["diff", "-U0", gitref, "--"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
     let mut map: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut gone: Vec<String> = Vec::new();
     let mut cur = String::new();
+    let mut minus = String::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        if let Some(rest) = line.strip_prefix("+++ b/") {
-            cur = rest.to_string();
+        if let Some(rest) = line.strip_prefix("--- ") {
+            minus = rest.strip_prefix("a/").unwrap_or("").to_string();
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            // `+++ /dev/null` is a DELETED file. Leaving `cur` pointing at the previous
+            // one credited its deletion hunk to a file that never changed.
+            cur = rest.strip_prefix("b/").unwrap_or("").to_string();
+            // A file whose new side is /dev/null was deleted. Its symbols are gone, so it
+            // has no hunks worth mapping — but "I deleted this" is exactly the kind of
+            // thing a review of your own change must not silently omit.
+            if cur.is_empty() && !minus.is_empty() {
+                gone.push(minus.clone());
+            }
         } else if line.starts_with("@@") {
             // @@ -a,b +c,d @@  — only the new side matters; d may be absent (means 1)
             // and may be 0 (a pure deletion, recorded as the line it happened at).
@@ -52,7 +68,7 @@ fn changed_ranges(gitref: &str) -> Option<BTreeMap<String, Vec<(usize, usize)>>>
             }
         }
     }
-    Some(map)
+    Some((map, gone))
 }
 
 /// `changed [--since <ref>]` — which SYMBOLS this change touches, not which lines.
@@ -62,8 +78,8 @@ fn changed_ranges(gitref: &str) -> Option<BTreeMap<String, Vec<(usize, usize)>>>
 /// whether any test does.
 pub fn run_changed(pairs: &Files, opts: &Opts) -> i32 {
     let gitref = opts.since.as_deref().unwrap_or("HEAD");
-    let ranges = match changed_ranges(gitref) {
-        Some(r) if !r.is_empty() => r,
+    let (ranges, gone) = match changed_ranges(gitref) {
+        Some((r, g)) if !r.is_empty() || !g.is_empty() => (r, g),
         Some(_) => {
             eprintln!("pith changed: nothing changed since {}", gitref);
             return 1;
@@ -98,7 +114,7 @@ pub fn run_changed(pairs: &Files, opts: &Opts) -> i32 {
         }
     }
 
-    if touched.is_empty() && plain.is_empty() {
+    if touched.is_empty() && plain.is_empty() && gone.is_empty() {
         eprintln!("pith changed: {} file(s) changed since {}, but no definition's lines were touched", ranges.len(), gitref);
         return 1;
     }
@@ -142,6 +158,9 @@ pub fn run_changed(pairs: &Files, opts: &Opts) -> i32 {
     }
     if !plain.is_empty() && !opts.json {
         println!("  (also changed, not parsed by pith: {})", plain.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    if !gone.is_empty() && !opts.json {
+        println!("  (deleted: {})", gone.join(", "));
     }
     0
 }

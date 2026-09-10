@@ -169,6 +169,18 @@ fn changed_names_the_symbols_a_diff_lands_in() {
     let t = stdout(&o);
     assert!(t.contains("add"), "names the symbol the hunk landed in: {}", t);
     assert!(!t.contains("helper "), "and not the one it did not: {}", t);
+
+    // A deleted file's new side is /dev/null. Its hunks used to be credited to whatever
+    // file came before it in the diff — a symbol reported as touched that was not.
+    fs::write(d.join("src/gone.rs"), "pub fn doomed() -> i32 {\n    0\n}\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "add"]);
+    fs::remove_file(d.join("src/gone.rs")).unwrap();
+    fs::write(d.join("src/m.rs"), SRC.replace("a + b", "a + b + 2")).unwrap();
+    let t = stdout(&run(&d, &["changed"]));
+    assert!(t.contains("deleted: src/gone.rs"), "the deletion is reported: {}", t);
+    assert!(!t.contains("doomed"), "and its symbols are not called touched: {}", t);
+    assert!(t.contains("add"), "the real edit is still named: {}", t);
 }
 
 #[test]

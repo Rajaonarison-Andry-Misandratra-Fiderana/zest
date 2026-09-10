@@ -214,6 +214,11 @@ fn split_range(spec: &str) -> Option<(String, (usize, usize))> {
 /// language the body starts at `{`, which has code before it on the line, so nothing
 /// moves and nothing changes.
 fn own_indent(src: &str, start: usize) -> usize {
+    // A brace opens the block and carries its own position, whatever the brace style —
+    // so an Allman-indented `{` on its own line must not be dragged to column zero.
+    if src[start..].starts_with('{') {
+        return start;
+    }
     let line = src[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
     if src[line..start].chars().all(|c| c == ' ' || c == '\t') {
         line

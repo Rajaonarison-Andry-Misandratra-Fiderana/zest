@@ -352,7 +352,7 @@ fn scrape_sites(text: &str) -> Vec<String> {
             }
         }
         for tok in line.split(|c: char| c.is_whitespace() || "()[]{}<>\"'`,;".contains(c)) {
-            let tok = tok.trim_start_matches("at ").trim_end_matches(&['.', ':'][..]);
+            let tok = tok.trim_end_matches(&['.', ':'][..]);
             // path:line or path:line:col — take the first number after the path.
             let mut it = tok.split(':');
             let path = match it.next() {
