@@ -52,6 +52,13 @@ pub fn run_read(specs: &[String], opts: &Opts) -> i32 {
                 continue;
             }
         };
+        // A NUL byte in the first block means this is not text; lossy-decoding it would
+        // spray replacement characters into the caller's context and call it a file.
+        if src.as_bytes().iter().take(8000).any(|b| *b == 0) {
+            eprintln!("pith read: {} is a binary file, not source", path);
+            worst = worst.max(1);
+            continue;
+        }
         let lines: Vec<&str> = src.lines().collect();
         let total = lines.len();
         let (from, to) = match range {
@@ -227,8 +234,16 @@ pub fn run_at(specs: &[String], opts: &Opts) -> i32 {
         let lang = match Lang::from_path(Path::new(&path)) {
             Some(l) => l,
             None => {
-                eprintln!("pith at: {} is not a source file pith parses", path);
-                worst = worst.max(2);
+                // No grammar for this file — but the caller still asked what is at that
+                // line, and the lines themselves are an answer. Falling back beats a
+                // usage error, because the site usually came from a log that mixed
+                // parsed and unparsed files together.
+                let k = if opts.context > 0 { opts.context } else { 3 };
+                let from = line.saturating_sub(k).max(1);
+                eprintln!("pith at: no grammar for {} — showing the lines instead", path);
+                if run_read(&[format!("{}:{}-{}", path, from, line + k)], opts) == 0 {
+                    worst = 0;
+                }
                 continue;
             }
         };

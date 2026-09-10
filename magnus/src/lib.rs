@@ -138,7 +138,7 @@ pub fn decide(f: &Facts) -> Vec<String> {
     if f.callable() {
         if f.homonyms > 1 {
             h.push(format!(
-                "⚠ {} definitions share the name '{}' — the CALLERS/CALLS/BLAST on the board are a UNION across all of them, not this one def's. Pin the real target first (`pith defs {}`, then `--path` to scope) before trusting any relational fact.",
+                "⚠ {} definitions share the name '{}' — each is its own node in the graph, but a query for the bare name answers as the UNION of them. Pin the one you mean (`pith defs {}`, then `--path` to scope) before trusting any relational fact.",
                 f.homonyms, f.name, f.name
             ));
         }
@@ -158,8 +158,11 @@ pub fn decide(f: &Facts) -> Vec<String> {
         }
 
         if !f.tested {
-            h.push("NO test covers it — prove your change with `pith verify` and consider a regression test.".to_string());
+            h.push("NO test covers it — prove your change with `pith verify`, and consider a regression test.".to_string());
+        } else {
+            h.push(format!("a test does cover it — `pith tests {}` names which, so you can run exactly that before and after.", f.name));
         }
+        h.push(format!("about to change it? `pith ctx {}` is the body plus every helper's signature plus every caller, in one call — then land it with `pith edit --plan F --check '<build/test>'`.", f.name));
 
         if f.dispatch_sites > 0 {
             h.push(format!(

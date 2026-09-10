@@ -374,7 +374,7 @@ _zest() {
     local cur prev
     cur="${COMP_WORDS[COMP_CWORD]}"
     local tools="grove magnus pith rind peel guide install completions man --help --version"
-    local pith_cmds="brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply edit history cochange dead reachable"
+    local pith_cmds="at outline read ctx brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big changed tests verify apply edit history cochange dead reachable"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$tools" -- "$cur") )
         return
@@ -395,7 +395,7 @@ const ZSH: &str = r#"#compdef zest
 _zest() {
     local -a tools pith_cmds
     tools=(grove magnus pith rind peel guide install completions man)
-    pith_cmds=(brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply edit history cochange dead reachable)
+    pith_cmds=(at outline read ctx brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big changed tests verify apply edit history cochange dead reachable)
     if (( CURRENT == 2 )); then
         _describe -t tools 'zest tool or symbol' tools
         return
@@ -415,7 +415,7 @@ const FISH: &str = r#"# zest fish completion.  Save as ~/.config/fish/completion
 #   zest completions fish | source
 complete -c zest -f
 complete -c zest -n '__fish_use_subcommand' -a 'grove magnus pith rind peel guide install completions man' -d 'zest tool'
-complete -c zest -n '__fish_seen_subcommand_from pith' -a 'brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big verify apply edit history cochange dead reachable' -d 'pith command'
+complete -c zest -n '__fish_seen_subcommand_from pith' -a 'at outline read ctx brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big changed tests verify apply edit history cochange dead reachable' -d 'pith command'
 complete -c zest -n '__fish_seen_subcommand_from rind' -a 'why' -d 'runtime state'
 complete -c zest -n '__fish_seen_subcommand_from peel' -a 'suspects when blame regress' -d 'regression finder'
 complete -c zest -n '__fish_seen_subcommand_from grove' -a 'map doc api stale check' -d 'whole-repo tool'
