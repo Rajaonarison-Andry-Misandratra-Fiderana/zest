@@ -185,7 +185,8 @@ pub fn run_outline(paths: &[String], opts: &Opts) -> i32 {
                 );
             } else {
                 let span = if d.end_line > d.line { format!("{}-{}", d.line, d.end_line) } else { format!("{}", d.line) };
-                println!("  {:>11}  {:<10} {}", span, friendly(&d.kind), d.sig);
+                let kind = if d.exported { format!("pub {}", friendly(&d.kind)) } else { friendly(&d.kind).to_string() };
+                println!("  {:>11}  {:<14} {}", span, kind, d.sig);
             }
         }
     }
@@ -498,6 +499,27 @@ pub fn run_ctx(pairs: &[(String, String, Lang)], sym: &str, opts: &Opts) -> i32 
         }
         if known.len() > opts.budget {
             println!("  … +{} more (raise --budget)", known.len() - opts.budget);
+        }
+    }
+
+    // Types named in the signature that happen to live in the neighbourhood already
+    // parsed. Free — no extra file is opened for it — so it is a bonus when the type is
+    // nearby and silence when it is not, never a reason to sweep the tree again.
+    if let Some(d) = at.get(&home) {
+        let words: Vec<&str> = d.sig.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).collect();
+        let mut types: Vec<(&String, &query::FileDef)> = at
+            .iter()
+            .filter(|((_, _), v)| v.name != sym && !matches!(friendly(&v.kind), "function" | "prototype"))
+            .filter(|((_, _), v)| words.contains(&v.name.as_str()))
+            .map(|((p, _), v)| (p, v))
+            .collect();
+        types.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+        types.dedup_by(|a, b| a.1.name == b.1.name);
+        if !types.is_empty() {
+            println!("\n── types in the signature ──");
+            for (p, t) in types.iter().take(opts.budget) {
+                println!("  {}:{}  {}   (`pith members {}` for the fields)", p, t.line, t.sig, t.name);
+            }
         }
     }
 

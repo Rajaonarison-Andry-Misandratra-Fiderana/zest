@@ -75,6 +75,9 @@ fn outline_lists_every_definition_with_its_span() {
     let t = stdout(&o);
     assert!(t.contains("2 definitions"), "counts them: {}", t);
     assert!(t.contains("pub fn add(a: i32, b: i32) -> i32"), "carries the signature: {}", t);
+    // Which definitions are API changes how they are edited, and TypeScript's `export`
+    // sits on a node above the function, so the signature slice cannot be trusted to say.
+    assert!(t.contains("pub function"), "marks the exported one: {}", t);
     assert!(t.contains("4-6"), "carries the line span: {}", t);
     assert!(t.contains("8-10"), "and the second one: {}", t);
 

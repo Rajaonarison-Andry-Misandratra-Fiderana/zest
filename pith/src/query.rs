@@ -2069,6 +2069,10 @@ pub struct FileDef {
     pub sig: String,
     pub doc: Option<String>,
     pub is_proto: bool,
+    /// Public by its own language's rule (`pub`, `export`, an initial capital in Go).
+    /// The signature slice does not always show it — TypeScript's `export` sits on a
+    /// node above the function — and "is this part of the API" changes how it is edited.
+    pub exported: bool,
 }
 
 /// Every definition in ONE source, in source order.
@@ -2104,6 +2108,7 @@ pub fn file_defs(src: &str, lang: Lang) -> Vec<FileDef> {
         if !seen.insert((name.clone(), line)) {
             return;
         }
+        let name2 = name.clone();
         let mut sig = signature_of(outer, bytes);
         if sig.len() > 200 {
             sig.truncate(200);
@@ -2120,6 +2125,7 @@ pub fn file_defs(src: &str, lang: Lang) -> Vec<FileDef> {
                 if c.len() > 120 { format!("{}…", &c[..120]) } else { c }
             }),
             is_proto: raw_kind == "proto",
+            exported: is_exported(outer, lang, &name2),
         });
     });
     out.sort_by_key(|d| (d.line, d.end_line));
