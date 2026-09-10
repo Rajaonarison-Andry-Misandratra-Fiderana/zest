@@ -195,6 +195,24 @@ pub fn run_outline(paths: &[String], opts: &Opts) -> i32 {
 /// error, a panic frame, a profiler sample and a diff hunk all speak in `file:line`.
 /// Takes several specs at once, so a whole traceback resolves in ONE call.
 pub fn run_at(specs: &[String], opts: &Opts) -> i32 {
+    // `-` means "the sites are in here somewhere": pipe a panic, a traceback or a
+    // compiler log straight in and every frame that names a real file is resolved. An
+    // agent has the text already; making it hand-extract the paths is the wasted step.
+    let expanded: Vec<String> = if specs.iter().any(|s| s == "-") {
+        let mut v: Vec<String> = specs.iter().filter(|s| *s != "-").cloned().collect();
+        let mut buf = String::new();
+        if std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).is_ok() {
+            v.extend(scrape_sites(&buf));
+        }
+        if v.is_empty() {
+            eprintln!("pith at: nothing on stdin looked like a <file>:<line> in this tree");
+            return 1;
+        }
+        v
+    } else {
+        specs.to_vec()
+    };
+    let specs = &expanded[..];
     let mut worst = 1;
     for spec in specs {
         let (path, range) = split_spec(spec);
@@ -292,4 +310,46 @@ pub fn run_at(specs: &[String], opts: &Opts) -> i32 {
         }
     }
     worst
+}
+
+/// Pull every `file:line` out of free text — a panic, a traceback, a compiler log.
+///
+/// Two shapes cover every toolchain that matters: `path:line` (C, Rust, Go, JS, most
+/// linters) and Python's `File "path", line N`. A candidate only counts when the path
+/// really exists here, so prose and version numbers cannot masquerade as frames.
+/// Order is preserved and duplicates dropped, so a recursive stack reads once.
+fn scrape_sites(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |p: &str, l: &str| {
+        let site = format!("{}:{}", p, l);
+        if Path::new(p).is_file() && !out.contains(&site) {
+            out.push(site);
+        }
+    };
+    for line in text.lines() {
+        // Python: File "src/app.py", line 42, in handler
+        if let Some(rest) = line.trim_start().strip_prefix("File \"") {
+            if let Some((path, tail)) = rest.split_once('"') {
+                if let Some(n) = tail.split_whitespace().skip_while(|w| *w != "line").nth(1) {
+                    push(path, n.trim_end_matches(&[',', ':'][..]));
+                    continue;
+                }
+            }
+        }
+        for tok in line.split(|c: char| c.is_whitespace() || "()[]{}<>\"'`,;".contains(c)) {
+            let tok = tok.trim_start_matches("at ").trim_end_matches(&['.', ':'][..]);
+            // path:line or path:line:col — take the first number after the path.
+            let mut it = tok.split(':');
+            let path = match it.next() {
+                Some(p) if !p.is_empty() => p,
+                _ => continue,
+            };
+            if let Some(n) = it.next() {
+                if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+                    push(path, n);
+                }
+            }
+        }
+    }
+    out
 }

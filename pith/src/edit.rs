@@ -37,6 +37,10 @@ enum Op {
     /// file that does not exist yet has none — and a change that needs a new module was
     /// otherwise a change `edit` could not land whole.
     Create { path: String, text: String },
+    /// Take the whole definition out of one file and put it at the end of another —
+    /// without the body ever passing through the plan. Retyping a function to move it is
+    /// how a move turns into an accidental rewrite.
+    Move { sym: String, scope: Option<String>, to: String },
     /// Patch a file by POSITION, not by symbol: its head (imports), its tail, or an
     /// explicit line range. The escape hatch for everything the AST cannot name — a
     /// `use` line, a match arm, a table entry, a `Cargo.toml` — kept inside the same
@@ -158,13 +162,17 @@ fn parse_plan(src: &str) -> Result<Vec<Op>, String> {
                 need(2)?;
                 ops.push(Op::Delete { sym: pos[1].clone(), scope });
             }
+            "move" => {
+                need(3)?;
+                ops.push(Op::Move { sym: pos[1].clone(), scope, to: pos[2].clone() });
+            }
             "rename" => {
                 need(3)?;
                 ops.push(Op::Rename { from: pos[1].clone(), to: pos[2].clone(), scope });
             }
             other => {
                 return Err(format!(
-                    "line {}: unknown op `{}` — expected body|decl|insert|delete|rename|create|append|prepend|lines",
+                    "line {}: unknown op `{}` — expected body|decl|insert|delete|move|rename|create|append|prepend|lines",
                     n, other
                 ))
             }
@@ -194,6 +202,39 @@ fn split_range(spec: &str) -> Option<(String, (usize, usize))> {
         return None;
     }
     Some((p.to_string(), (a, b)))
+}
+
+/// Extend a definition's start backwards over the doc comment attached to it.
+///
+/// The AST node begins at `fn`, so a plain byte-range delete or move leaves the `///`
+/// block stranded above nothing — and strands the moved function without its docs. Only
+/// CONSECUTIVE comment lines immediately above count; a blank line ends the block, which
+/// is the same rule the doc extractor uses.
+fn with_doc(src: &str, start: usize, lang: Lang) -> usize {
+    let hash_comments = matches!(lang, Lang::Py | Lang::Ruby);
+    let mut at = src[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    // Anything but whitespace between the line start and the definition means the
+    // definition does not own the line — leave the range alone.
+    if !src[at..start].trim().is_empty() {
+        return start;
+    }
+    loop {
+        let prev_end = match src[..at].rfind('\n') {
+            Some(i) => i,
+            None => return at,
+        };
+        let line_start = src[..prev_end].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let line = src[line_start..prev_end].trim();
+        let is_comment = line.starts_with("//")
+            || line.starts_with("/*")
+            || line.starts_with('*')
+            || line.ends_with("*/")
+            || (hash_comments && line.starts_with('#'));
+        if !is_comment {
+            return at;
+        }
+        at = line_start;
+    }
 }
 
 /// Byte range of lines `a..=b` (1-based, inclusive), trailing newline included, so a
@@ -253,7 +294,7 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
     let mut ident_names: Vec<String> = Vec::new();
     for op in ops {
         match op {
-            Op::Body { sym, .. } | Op::Decl { sym, .. } | Op::Insert { sym, .. } | Op::Delete { sym, .. } => {
+            Op::Body { sym, .. } | Op::Decl { sym, .. } | Op::Insert { sym, .. } | Op::Delete { sym, .. } | Op::Move { sym, .. } => {
                 def_names.push(sym.clone())
             }
             Op::Create { .. } | Op::Patch { .. } => {}
@@ -270,6 +311,11 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
     ident_names.dedup();
     let (defs, idents) = query::locate_for_edit(pairs, &def_names, &ident_names);
 
+    // Source + language of a file already read by the walk — a `delete`/`move` needs
+    // both to know where the definition's doc block starts.
+    let file_of = |path: &str| -> Option<(&str, Lang)> {
+        pairs.iter().find(|(p, _, _)| p == path).map(|(_, s, l)| (s.as_str(), *l))
+    };
     let mut out: Vec<Splice> = Vec::new();
     let mut renames: Vec<Splice> = Vec::new();
     for op in ops {
@@ -291,7 +337,27 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
             }
             Op::Delete { sym, scope } => {
                 let d = one_def(&defs, sym, scope, global)?;
-                out.push(Splice::at(&d.path, d.start_byte, d.end_byte, String::new(), format!("delete {}", sym)));
+                let start = file_of(&d.path).map(|(s, l)| with_doc(s, d.start_byte, l)).unwrap_or(d.start_byte);
+                out.push(Splice::at(&d.path, start, d.end_byte, String::new(), format!("delete {}", sym)));
+            }
+            Op::Move { sym, scope, to } => {
+                let d = one_def(&defs, sym, scope, global)?;
+                if d.path == *to {
+                    return Err(format!("'{}' is already in {} — nothing to move", sym, to));
+                }
+                // The text comes from the tree, not from the plan: a move must be
+                // byte-identical or it is a rewrite wearing a move's name.
+                let (src, lang) = file_of(&d.path).ok_or_else(|| format!("cannot re-read {}", d.path))?;
+                let start = with_doc(src, d.start_byte, lang);
+                let body = src
+                    .get(start..d.end_byte)
+                    .ok_or_else(|| format!("stale parse on {} — re-run", d.path))?
+                    .to_string();
+                out.push(Splice::at(&d.path, start, d.end_byte, String::new(), format!("move {} out of {}", sym, d.path)));
+                let cur = std::fs::read_to_string(to)
+                    .map_err(|e| format!("cannot read move target {}: {} (`create` it first, in the same plan)", to, e))?;
+                let sep = if cur.is_empty() || cur.ends_with("\n\n") { "" } else if cur.ends_with('\n') { "\n" } else { "\n\n" };
+                out.push(Splice::at(to, cur.len(), cur.len(), format!("{}{}\n", sep, body.trim_end()), format!("move {} into {}", sym, to)));
             }
             Op::Create { path, text } => {
                 if std::path::Path::new(path).exists() {

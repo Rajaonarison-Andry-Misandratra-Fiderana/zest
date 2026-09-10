@@ -200,3 +200,26 @@ fn install_git_ignores_only_what_it_generates() {
     );
     assert!(!ignore.contains("CLAUDE.md"), "a tracked instruction file was git-ignored:\n{}", ignore);
 }
+
+/// A path is not a symbol. `zest <file>:<line>` and `zest <file>` must reach the read
+/// verbs directly — an agent holding a panic frame should not have to know which tool
+/// owns it.
+#[test]
+fn a_path_routes_to_the_read_verbs() {
+    let d = std::env::temp_dir().join("zest_path_routing");
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("m.rs"), "fn top() {}\n\nfn owner() {\n    top();\n}\n").unwrap();
+
+    let out = Command::new(bin()).current_dir(&d).arg("m.rs:4").output().unwrap();
+    let t = String::from_utf8_lossy(&out.stdout);
+    assert!(t.contains("in  owner"), "file:line went to `pith at`: {}", t);
+
+    let out = Command::new(bin()).current_dir(&d).arg("m.rs").output().unwrap();
+    let t = String::from_utf8_lossy(&out.stdout);
+    assert!(t.contains("2 definitions"), "a bare file went to `pith outline`: {}", t);
+
+    // A plain word is still a symbol lookup, not a path.
+    let out = Command::new(bin()).current_dir(&d).arg("owner").output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("MAGNUS"), "a name still goes to magnus");
+}

@@ -32,6 +32,9 @@ USAGE
 TOOLS
     <symbol>                  SHORTCUT: `zest <symbol>` == `zest magnus <symbol>`.
                               The FIRST LOOK — just name the thing you're chasing.
+    <file>:<line>             SHORTCUT: `zest pith at <file>:<line>` — paste a compiler
+                              error or a panic frame and get the symbol that owns it.
+    <file>                    SHORTCUT: `zest pith outline <file>` — the skeleton.
     grove  <cmd>              the WHOLE REPO, not one symbol: map · doc · api · stale ·
                               check. `grove map` in an unfamiliar repo · `grove doc
                               <sym|path/>` gathers the facts to document it · `grove api`
@@ -58,6 +61,8 @@ OPTIONS
 EXAMPLES
     zest grove map            ← landing in a repo you don't know
     zest ws_collapse          ← the shortcut: straight to the board
+    zest src/vm.rs:412        ← the panic says :412 — which function is that?
+    zest src/vm.rs            ← 2000 lines → its 40 definitions
     zest magnus ws_collapse
     zest grove doc resize     ← then write the doc, then `zest grove check <f.md>`
     zest grove api            ← what is public and still undocumented
@@ -99,9 +104,33 @@ fn main() {
         "install" => meta::install(),
         "completions" | "completion" => meta::completions(rest.first().map(|s| s.as_str())),
         "man" => meta::man(),
+        // A path is not a symbol, and an agent that has one has it in one of two shapes:
+        // `file:line` (a compiler error, a panic frame, a diff hunk) or a bare file. Both
+        // route to the pith verb that answers them, so neither has to be typed out.
+        _ if looks_like_site(tool) => pith::cli::run(&prefixed("at", &raw)),
+        _ if std::path::Path::new(tool).exists() => pith::cli::run(&prefixed("outline", &raw)),
         // Not a known tool → treat the whole invocation as a magnus symbol lookup, so
         // `zest <symbol>` is the one-word FIRST LOOK. (`zest pith …` etc. still dispatch.)
         _ => magnus::cli::run(&raw),
     };
     exit(code);
+}
+
+/// `path:LINE` or `path:A-B` naming a file that exists — the shape every compiler,
+/// runtime and diff uses to point at code.
+fn looks_like_site(spec: &str) -> bool {
+    match spec.rsplit_once(':') {
+        Some((p, tail)) if !p.is_empty() => {
+            let numeric = tail.split('-').all(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()));
+            numeric && std::path::Path::new(p).exists()
+        }
+        _ => false,
+    }
+}
+
+/// The argv a pith verb wants: the verb, then everything the user typed.
+fn prefixed(verb: &str, raw: &[String]) -> Vec<String> {
+    let mut v = vec![verb.to_string()];
+    v.extend_from_slice(raw);
+    v
 }

@@ -37,7 +37,8 @@ COMMANDS
     read   <file>[:A-B]  the file's own bytes, line-numbered — whole file or one range
     outline <file|dir>   the skeleton: every definition, its span, its signature
     at     <file>:<line> which symbol owns this line? (compiler error / traceback →
-                         symbol; takes several sites at once, so a whole trace is 1 call)
+                         symbol; takes several sites at once, so a whole trace is 1 call.
+                         `at -` scrapes the sites out of a panic/traceback on stdin)
     bundle "A B C"       show several symbols in one pass (codegraph-style bundle)
     dispatch <fn>        sites where fn is used as a VALUE (callback wiring, ops tables)
     path   <from> <to>   shortest direct-call chain from one function to another
@@ -105,7 +106,9 @@ EDIT PLAN (for `edit`)
         body   <sym>          replace the body           (needs a block)
         decl   <sym>          replace the whole definition, signature included
         insert <sym>          splice new code in after that definition
-        delete <sym>          remove the whole definition
+        delete <sym>          remove the whole definition (its doc block goes with it)
+        move   <sym> <path>   take the definition out of its file and put it at the end
+                              of another — the body comes from the TREE, never retyped
         rename <old> <new>    rewrite every AST occurrence — strings and comments
                               are left alone, which is why this is not `sed`
 
@@ -144,6 +147,7 @@ EDIT PLAN (for `edit`)
 
 EXAMPLES
     pith at src/vm.rs:412               # the panic says :412 — which function is that?
+    cargo test 2>&1 | pith at -         # every frame of the failure, named
     pith outline src/vm.rs              # 2000 lines → 40 definitions
     pith read src/vm.rs:400-460         # the bytes, no AST in the way
     pith changed --since main           # what did this branch touch, and is it tested?

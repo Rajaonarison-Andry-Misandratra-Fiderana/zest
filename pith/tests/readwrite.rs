@@ -170,3 +170,64 @@ fn changed_names_the_symbols_a_diff_lands_in() {
     assert!(t.contains("add"), "names the symbol the hunk landed in: {}", t);
     assert!(!t.contains("helper "), "and not the one it did not: {}", t);
 }
+
+#[test]
+fn move_carries_the_definition_and_its_doc_to_another_file() {
+    let d = repo("move");
+    fs::write(d.join("src/other.rs"), "fn other() {}\n").unwrap();
+    fs::write(d.join("plan.txt"), "move add src/other.rs\n").unwrap();
+    let o = run(&d, &["edit", "--plan", "plan.txt"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    let from = fs::read_to_string(d.join("src/m.rs")).unwrap();
+    assert!(!from.contains("pub fn add"), "gone from the source file: {:?}", from);
+    // A move that strands the doc comment above nothing is a move that broke the docs.
+    assert!(!from.contains("Adds two numbers"), "the doc went with it: {:?}", from);
+
+    let to = fs::read_to_string(d.join("src/other.rs")).unwrap();
+    assert!(to.contains("/// Adds two numbers."), "doc landed: {:?}", to);
+    assert!(to.contains("pub fn add(a: i32, b: i32) -> i32 {\na + b\n}"), "body verbatim: {:?}", to);
+
+    // Moving into the file it already lives in is a mistake worth refusing.
+    fs::write(d.join("plan2.txt"), "move add src/other.rs\n").unwrap();
+    assert_eq!(run(&d, &["edit", "--plan", "plan2.txt"]).status.code(), Some(2));
+}
+
+#[test]
+fn delete_takes_the_doc_block_with_it() {
+    let d = repo("deldoc");
+    fs::write(d.join("plan.txt"), "delete add\n").unwrap();
+    assert!(run(&d, &["edit", "--plan", "plan.txt"]).status.success());
+    let m = fs::read_to_string(d.join("src/m.rs")).unwrap();
+    assert!(!m.contains("Adds two numbers"), "orphaned doc left behind: {:?}", m);
+    assert!(m.contains("fn helper"), "the neighbour survived: {:?}", m);
+}
+
+#[test]
+fn at_scrapes_the_sites_out_of_a_pasted_traceback() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let d = repo("trace");
+    let mut c = Command::new(bin())
+        .current_dir(&d)
+        .args(["at", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Three toolchains' shapes at once: Rust's `at path:line:col`, a bare `path:line`,
+    // and Python's `File "path", line N`. Only real files may resolve.
+    let trace = "thread panicked at src/m.rs:5:9:\n\
+                 note: run with RUST_BACKTRACE=1\n\
+                 src/m.rs:9: in helper\n\
+                 File \"src/m.rs\", line 4, in add\n\
+                 version 1.2:3 of nothing\n";
+    c.stdin.as_mut().unwrap().write_all(trace.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let t = String::from_utf8_lossy(&o.stdout);
+    assert!(t.contains("in  add"), "resolved the Rust frame: {}", t);
+    assert!(t.contains("in  helper"), "resolved the bare frame: {}", t);
+    assert!(!t.contains("1.2:3"), "prose is not a frame: {}", t);
+}
