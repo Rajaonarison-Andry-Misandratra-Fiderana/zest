@@ -6,7 +6,7 @@
 use crate::lang::Lang;
 use crate::model::Opts;
 use crate::query::Cmd;
-use crate::{model, output, query, verbs, walk};
+use crate::{model, output, query, read, review, verbs, walk};
 use rayon::prelude::*;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,6 +34,10 @@ COMMANDS
     reads  <name>        references that are NOT mutations — who CONSUMES this state
     members <struct>     fields of a struct/union, one line each
     show   <name>        the verbatim, line-numbered body of a symbol (kills a Read)
+    read   <file>[:A-B]  the file's own bytes, line-numbered — whole file or one range
+    outline <file|dir>   the skeleton: every definition, its span, its signature
+    at     <file>:<line> which symbol owns this line? (compiler error / traceback →
+                         symbol; takes several sites at once, so a whole trace is 1 call)
     bundle "A B C"       show several symbols in one pass (codegraph-style bundle)
     dispatch <fn>        sites where fn is used as a VALUE (callback wiring, ops tables)
     path   <from> <to>   shortest direct-call chain from one function to another
@@ -61,6 +65,10 @@ COMMANDS
                                  one --check, every file rolled back if it fails
     history <sym>                commits that changed the symbol's own lines (git -L)
     cochange <file|sym>          files that historically change WITH it (git coupling)
+    changed [--since REF]        which SYMBOLS this change touches (default: uncommitted),
+                                 each with its blast radius and test coverage
+    tests  <sym>                 WHICH tests exercise the symbol — a name you can run,
+                                 not just "covered: yes"
     big                          longest function bodies, ranked, each with its caller
                                  count — "what is long here, and who would it break"
     dead                         functions unreachable from main/exports/callbacks/tests (source-level)
@@ -101,6 +109,18 @@ EDIT PLAN (for `edit`)
         rename <old> <new>    rewrite every AST occurrence — strings and comments
                               are left alone, which is why this is not `sed`
 
+    …and four ops addressed by PATH, not by symbol, so one transaction can also land the
+    things an AST cannot name — a new module, an import line, a config file:
+
+        create  <path>        write a NEW file (refuses to clobber an existing one)
+        prepend <path>        splice at the top — where a `use` / `import` goes
+        append  <path>        splice at the end
+        lines   <path>:A-B    replace lines A..B verbatim (the escape hatch: a match
+                              arm, a table entry, a YAML key — any file, parsed or not)
+
+    A rolled-back `create` deletes the file and the directories it had to make, so a
+    failed plan leaves nothing behind at all.
+
     Every op is resolved to a byte range BEFORE anything is written: an unknown or
     ambiguous name aborts the plan with nothing touched. Then all files are spliced,
     `--check` runs ONCE, and a failure restores every one of them.
@@ -123,6 +143,10 @@ EDIT PLAN (for `edit`)
         applied + verified: 5 edit(s) across 2 file(s) (check `make -s test` passed)
 
 EXAMPLES
+    pith at src/vm.rs:412               # the panic says :412 — which function is that?
+    pith outline src/vm.rs              # 2000 lines → 40 definitions
+    pith read src/vm.rs:400-460         # the bytes, no AST in the way
+    pith changed --since main           # what did this branch touch, and is it tested?
     pith edit --plan plan.txt --check "cargo test"
     pith writes plane_slide_hidden
     pith calls wlr_scene_node_set_enabled --arg true
@@ -206,6 +230,29 @@ pub fn run(args: &[String]) -> i32 {
         i += 1;
     }
 
+    // Read verbs — they parse only the files named, never the repo. A traceback with
+    // eight frames costs eight small parses, not eight repo-wide sweeps, which is what
+    // makes `at` cheap enough to reach for on every compiler error.
+    if matches!(cmd_name.as_str(), "read" | "cat" | "outline" | "skeleton" | "at" | "where") {
+        if positional.is_empty() {
+            eprintln!(
+                "pith {}: {}",
+                cmd_name,
+                match cmd_name.as_str() {
+                    "read" | "cat" => "needs a file:  pith read <file>[:A-B] …",
+                    "outline" | "skeleton" => "needs a file or directory:  pith outline <file|dir> …",
+                    _ => "needs a site:  pith at <file>:<line> …",
+                }
+            );
+            return 2;
+        }
+        return match cmd_name.as_str() {
+            "read" | "cat" => read::run_read(&positional, &opts),
+            "outline" | "skeleton" => read::run_outline(&positional, &opts),
+            _ => read::run_at(&positional, &opts),
+        };
+    }
+
     // Graph commands (transitive) take their own path: build the call graph once,
     // then traverse. Handled before the per-file hit commands.
     if cmd_name == "path" || cmd_name == "impact" || cmd_name == "callees" {
@@ -213,13 +260,21 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     // Substrate verbs — they operate on the whole file set + the AST engine.
-    if matches!(cmd_name.as_str(), "verify" | "apply" | "edit" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace" | "big" | "long") {
+    if matches!(cmd_name.as_str(), "verify" | "apply" | "edit" | "history" | "brief" | "dead" | "reachable" | "symbols" | "sym" | "cochange" | "coupled" | "expand" | "trace" | "big" | "long" | "changed" | "diff" | "tests" | "covers") {
         let pairs = walk::collect_pairs(Path::new("."), &opts);
         let code = match cmd_name.as_str() {
             "symbols" | "sym" => match positional.first() {
                 Some(sub) => verbs::run_symbols(&pairs, sub, &opts),
                 None => {
                     eprintln!("pith symbols <substr>");
+                    2
+                }
+            },
+            "changed" | "diff" => review::run_changed(&pairs, &opts),
+            "tests" | "covers" => match positional.first() {
+                Some(sym) => review::run_tests(&pairs, sym, &opts),
+                None => {
+                    eprintln!("pith tests <symbol>");
                     2
                 }
             },
@@ -317,6 +372,10 @@ pub fn run(args: &[String]) -> i32 {
         "calls" | "call" => Cmd::Calls(name),
         "writes" | "write" => Cmd::Writes(name),
         "members" | "fields" => Cmd::Members(name),
+        // `show <file>` / `show <file>:A-B` — a path where a symbol was expected is not a
+        // mistake, it is the other half of reading. Hand it to `read` instead of missing.
+        "show" | "src" if Path::new(&name).is_file() => return read::run_read(&positional, &opts),
+        "show" | "src" if split_is_file(&name) => return read::run_read(&positional, &opts),
         "show" | "src" => Cmd::Show(name),
         "dispatch" => Cmd::Dispatch(name),
         "grep" => Cmd::Grep(name),
@@ -545,5 +604,17 @@ fn run_graph(cmd: &str, positional: &[String], opts: &model::Opts) -> i32 {
             println!("… +{} more (raise --budget)", callers.len() - opts.budget);
         }
         0
+    }
+}
+
+/// True when `spec` is `path:LINE` or `path:A-B` naming a real file — so `show` can tell
+/// a ranged file read from a symbol name without guessing.
+fn split_is_file(spec: &str) -> bool {
+    match spec.rsplit_once(':') {
+        Some((p, tail)) if !p.is_empty() => {
+            let numeric = tail.split('-').all(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()));
+            numeric && Path::new(p).is_file()
+        }
+        _ => false,
     }
 }

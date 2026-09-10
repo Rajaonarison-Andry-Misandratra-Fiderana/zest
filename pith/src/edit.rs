@@ -33,6 +33,22 @@ enum Op {
     Delete { sym: String, scope: Option<String> },
     /// Rewrite every AST identifier occurrence of `from` to `to`.
     Rename { from: String, to: String, scope: Option<String> },
+    /// Write a whole new file. The one op that is not addressed by symbol, because a
+    /// file that does not exist yet has none — and a change that needs a new module was
+    /// otherwise a change `edit` could not land whole.
+    Create { path: String, text: String },
+    /// Patch a file by POSITION, not by symbol: its head (imports), its tail, or an
+    /// explicit line range. The escape hatch for everything the AST cannot name — a
+    /// `use` line, a match arm, a table entry, a `Cargo.toml` — kept inside the same
+    /// all-or-nothing transaction as the symbol ops.
+    Patch { path: String, at: Where, text: String },
+}
+
+/// Where a path-addressed patch lands.
+enum Where {
+    Start,
+    End,
+    Lines(usize, usize),
 }
 
 /// One resolved splice: replace `[start, end)` of `path` with `text`.
@@ -42,6 +58,13 @@ struct Splice {
     end: usize,
     text: String,
     what: String, // human label for dry-run / errors
+    create: bool, // this splice brings the file into existence
+}
+
+impl Splice {
+    fn at(path: &str, start: usize, end: usize, text: String, what: String) -> Splice {
+        Splice { path: path.to_string(), start, end, text, what, create: false }
+    }
 }
 
 // ── plan parsing ────────────────────────────────────────────────────────────
@@ -115,6 +138,22 @@ fn parse_plan(src: &str) -> Result<Vec<Op>, String> {
                     _ => Op::Insert { sym, scope, text },
                 });
             }
+            "create" | "append" | "prepend" | "lines" => {
+                need(2)?;
+                let target = pos[1].clone();
+                let text = take_block(&mut lines, op, n)?;
+                ops.push(match op {
+                    "create" => Op::Create { path: target, text },
+                    "append" => Op::Patch { path: target, at: Where::End, text },
+                    "prepend" => Op::Patch { path: target, at: Where::Start, text },
+                    _ => {
+                        let (path, range) = split_range(&target).ok_or_else(|| {
+                            format!("line {}: `lines` needs <file>:A-B (or <file>:A), got `{}`", n, target)
+                        })?;
+                        Op::Patch { path, at: Where::Lines(range.0, range.1), text }
+                    }
+                });
+            }
             "delete" => {
                 need(2)?;
                 ops.push(Op::Delete { sym: pos[1].clone(), scope });
@@ -125,7 +164,7 @@ fn parse_plan(src: &str) -> Result<Vec<Op>, String> {
             }
             other => {
                 return Err(format!(
-                    "line {}: unknown op `{}` — expected body|decl|insert|delete|rename",
+                    "line {}: unknown op `{}` — expected body|decl|insert|delete|rename|create|append|prepend|lines",
                     n, other
                 ))
             }
@@ -135,6 +174,49 @@ fn parse_plan(src: &str) -> Result<Vec<Op>, String> {
         return Err("empty plan (nothing to do)".into());
     }
     Ok(ops)
+}
+
+/// `file:A-B` / `file:A` → (path, (A, B)). None when the tail is not a line range, so a
+/// path that merely contains a colon is not silently reinterpreted.
+fn split_range(spec: &str) -> Option<(String, (usize, usize))> {
+    let (p, tail) = spec.rsplit_once(':')?;
+    if p.is_empty() {
+        return None;
+    }
+    let (a, b) = match tail.split_once('-') {
+        Some((a, b)) => (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?),
+        None => {
+            let a = tail.parse::<usize>().ok()?;
+            (a, a)
+        }
+    };
+    if a == 0 || b < a {
+        return None;
+    }
+    Some((p.to_string(), (a, b)))
+}
+
+/// Byte range of lines `a..=b` (1-based, inclusive), trailing newline included, so a
+/// replacement is a clean line-for-line swap rather than a join.
+fn line_span(src: &str, a: usize, b: usize) -> Result<(usize, usize), String> {
+    let mut start = None;
+    let mut end = None;
+    let mut row = 1usize;
+    let mut pos = 0usize;
+    for line in src.split_inclusive('\n') {
+        if row == a {
+            start = Some(pos);
+        }
+        if row == b {
+            end = Some(pos + line.len());
+        }
+        pos += line.len();
+        row += 1;
+    }
+    // A range that ends past the last line clamps to EOF rather than failing: appending
+    // by naming a generous range is a normal thing to mean.
+    let start = start.ok_or_else(|| format!("line {} is past the end of the file ({} lines)", a, row - 1))?;
+    Ok((start, end.unwrap_or(src.len())))
 }
 
 // ── resolution ──────────────────────────────────────────────────────────────
@@ -174,6 +256,7 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
             Op::Body { sym, .. } | Op::Decl { sym, .. } | Op::Insert { sym, .. } | Op::Delete { sym, .. } => {
                 def_names.push(sym.clone())
             }
+            Op::Create { .. } | Op::Patch { .. } => {}
             Op::Rename { from, to, .. } => {
                 // `to` is looked up only to refuse a rename that would merge two symbols.
                 def_names.push(to.clone());
@@ -196,25 +279,45 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
                 let (s, e) = d.body.ok_or_else(|| {
                     format!("'{}' has no body — use `decl` to replace the whole definition", sym)
                 })?;
-                out.push(Splice { path: d.path.clone(), start: s, end: e, text: text.trim_end().to_string(), what: format!("body {}", sym) });
+                out.push(Splice::at(&d.path, s, e, text.trim_end().to_string(), format!("body {}", sym)));
             }
             Op::Decl { sym, scope, text } => {
                 let d = one_def(&defs, sym, scope, global)?;
-                out.push(Splice { path: d.path.clone(), start: d.start_byte, end: d.end_byte, text: text.trim_end().to_string(), what: format!("decl {}", sym) });
+                out.push(Splice::at(&d.path, d.start_byte, d.end_byte, text.trim_end().to_string(), format!("decl {}", sym)));
             }
             Op::Insert { sym, scope, text } => {
                 let d = one_def(&defs, sym, scope, global)?;
-                out.push(Splice {
-                    path: d.path.clone(),
-                    start: d.end_byte,
-                    end: d.end_byte,
-                    text: format!("\n\n{}", text.trim_end()),
-                    what: format!("insert after {}", sym),
-                });
+                out.push(Splice::at(&d.path, d.end_byte, d.end_byte, format!("\n\n{}", text.trim_end()), format!("insert after {}", sym)));
             }
             Op::Delete { sym, scope } => {
                 let d = one_def(&defs, sym, scope, global)?;
-                out.push(Splice { path: d.path.clone(), start: d.start_byte, end: d.end_byte, text: String::new(), what: format!("delete {}", sym) });
+                out.push(Splice::at(&d.path, d.start_byte, d.end_byte, String::new(), format!("delete {}", sym)));
+            }
+            Op::Create { path, text } => {
+                if std::path::Path::new(path).exists() {
+                    return Err(format!("{} already exists — `create` refuses to clobber it (use `lines`/`decl` to change it)", path));
+                }
+                let mut body = text.trim_end().to_string();
+                body.push('\n');
+                out.push(Splice { path: path.clone(), start: 0, end: 0, text: body, what: format!("create {}", path), create: true });
+            }
+            Op::Patch { path, at, text } => {
+                let cur = std::fs::read_to_string(path)
+                    .map_err(|e| format!("cannot read {}: {} (use `create` for a new file)", path, e))?;
+                let (start, end, body, label) = match at {
+                    Where::Start => (0, 0, format!("{}\n", text.trim_end()), format!("prepend {}", path)),
+                    Where::End => {
+                        let sep = if cur.is_empty() || cur.ends_with('\n') { "" } else { "\n" };
+                        (cur.len(), cur.len(), format!("{}{}\n", sep, text.trim_end()), format!("append {}", path))
+                    }
+                    Where::Lines(a, b) => {
+                        let (s, e) = line_span(&cur, *a, *b).map_err(|m| format!("{}: {}", path, m))?;
+                        let t = text.trim_end();
+                        let body = if t.is_empty() { String::new() } else { format!("{}\n", t) };
+                        (s, e, body, format!("lines {}:{}-{}", path, a, b))
+                    }
+                };
+                out.push(Splice::at(path, start, end, body, label));
             }
             Op::Rename { from, to, scope } => {
                 // A rename onto an existing definition silently merges two symbols —
@@ -232,7 +335,7 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
                     return Err(format!("no occurrence of '{}' found (nothing to rename)", from));
                 }
                 for s in kept {
-                    renames.push(Splice { path: s.path.clone(), start: s.start_byte, end: s.end_byte, text: to.clone(), what: format!("rename {}→{} :{}", from, to, s.line) });
+                    renames.push(Splice::at(&s.path, s.start_byte, s.end_byte, to.clone(), format!("rename {}→{} :{}", from, to, s.line)));
                 }
             }
         }
@@ -242,7 +345,7 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
     // new body is authoritative and already spells the name the author wants. Drop
     // those sites rather than refusing the plan — renaming a symbol *and* rewriting a
     // function that mentions it is a normal pairing, not a mistake.
-    renames.retain(|r| !out.iter().any(|o| o.path == r.path && !(o.start == o.end) && r.start >= o.start && r.end <= o.end));
+    renames.retain(|r| !out.iter().any(|o| o.path == r.path && (o.start != o.end) && r.start >= o.start && r.end <= o.end));
     out.append(&mut renames);
     Ok(out)
 }
@@ -287,6 +390,9 @@ pub struct FileChange {
     pub before: String,
     pub after: String,
     pub edits: Vec<String>,
+    /// The plan brings this file into existence — so rolling back means DELETING it,
+    /// not writing an empty `before` over it.
+    pub created: bool,
 }
 
 /// Parse a plan, resolve every op against the AST, and compute the new content of
@@ -312,11 +418,21 @@ pub fn plan_changes(pairs: &Files, plan_src: &str, scope: Option<&str>) -> Resul
 
     let mut out = Vec::new();
     for path in order {
-        let before = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", path, e))?;
         let edits = by_file[path].clone();
+        // A `create` op is the one case where "cannot read" is not an error: the file is
+        // supposed to be absent, and its `before` is the empty string.
+        let created = edits.iter().all(|e| e.create);
+        let before = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if created => {
+                let _ = e;
+                String::new()
+            }
+            Err(e) => return Err(format!("cannot read {}: {}", path, e)),
+        };
         let labels: Vec<String> = edits.iter().map(|e| e.what.clone()).collect();
         let after = splice_file(&before, edits, path)?;
-        out.push(FileChange { path: path.to_string(), before, after, edits: labels });
+        out.push(FileChange { path: path.to_string(), before, after, edits: labels, created });
     }
     Ok(out)
 }
@@ -342,6 +458,15 @@ pub fn summarize(changes: &[FileChange]) -> String {
 /// restored, so a plan never lands half way.
 pub fn write_changes(changes: &[FileChange]) -> Result<(), String> {
     for (i, c) in changes.iter().enumerate() {
+        // A new file may name a directory that does not exist yet; making it is part of
+        // creating the file, not a separate step the caller has to have done first.
+        if c.created {
+            if let Some(dir) = std::path::Path::new(&c.path).parent() {
+                if !dir.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+            }
+        }
         if let Err(e) = std::fs::write(&c.path, &c.after) {
             restore(&changes[..i]);
             return Err(format!("write failed on {}: {} → rolled back (no change)", c.path, e));
@@ -353,7 +478,22 @@ pub fn write_changes(changes: &[FileChange]) -> Result<(), String> {
 /// Put every one of these files back to its `before` content.
 pub fn restore(changes: &[FileChange]) {
     for c in changes {
-        let _ = std::fs::write(&c.path, &c.before);
+        if c.created {
+            // It did not exist before the plan; putting back an empty file would leave
+            // litter a rollback is supposed to remove — as would the directories the
+            // write had to make. `remove_dir` refuses a non-empty one, so walking up
+            // can only ever reclaim what this plan itself created.
+            let _ = std::fs::remove_file(&c.path);
+            let mut dir = std::path::Path::new(&c.path).parent();
+            while let Some(d) = dir {
+                if d.as_os_str().is_empty() || std::fs::remove_dir(d).is_err() {
+                    break;
+                }
+                dir = d.parent();
+            }
+        } else {
+            let _ = std::fs::write(&c.path, &c.before);
+        }
     }
 }
 
@@ -443,10 +583,10 @@ mod tests {
     #[test]
     fn splices_do_not_shift_each_other() {
         let orig = "aaaa BBBB cccc\n";
-        let s1 = Splice { path: "f".into(), start: 0, end: 4, text: "X".into(), what: "one".into() };
-        let s2 = Splice { path: "f".into(), start: 10, end: 14, text: "YYYYYY".into(), what: "two".into() };
+        let s1 = Splice::at("f", 0, 4, "X".into(), "one".into());
+        let s2 = Splice::at("f", 10, 14, "YYYYYY".into(), "two".into());
         assert_eq!(splice_file(orig, vec![&s1, &s2], "f").unwrap(), "X BBBB YYYYYY\n");
-        let bad = Splice { path: "f".into(), start: 2, end: 12, text: "Z".into(), what: "three".into() };
+        let bad = Splice::at("f", 2, 12, "Z".into(), "three".into());
         assert!(splice_file(orig, vec![&s1, &bad], "f").is_err(), "overlap must be refused");
     }
 }

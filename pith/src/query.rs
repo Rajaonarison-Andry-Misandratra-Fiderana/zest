@@ -1783,3 +1783,72 @@ pub fn locate_for_edit(
     }
     (defs, idents)
 }
+
+// ── single-file outline (`outline`, `at`) ────────────────────────────────────
+
+/// One definition in a single file: what it is, the lines it spans, its signature.
+/// The unit `outline` prints and `at` searches.
+pub struct FileDef {
+    pub name: String,
+    pub kind: String,
+    pub line: usize,
+    pub end_line: usize,
+    pub sig: String,
+    pub doc: Option<String>,
+    pub is_proto: bool,
+}
+
+/// Every definition in ONE source, in source order.
+///
+/// One parse of one file — no walk, no graph. That is the whole point: an agent that
+/// has a path (from a compiler error, a traceback, a diff) should not pay a repo-wide
+/// sweep to learn what is in that file, or which function owns line 812.
+pub fn file_defs(src: &str, lang: Lang) -> Vec<FileDef> {
+    let q = match Query::new(&lang.ts_language(), lang.defs_q()) {
+        Ok(q) => q,
+        Err(_) => return Vec::new(),
+    };
+    let tree = match parse_with(lang, src) {
+        Some(t) => t,
+        None => return Vec::new(),
+    };
+    let bytes = src.as_bytes();
+    let mut out: Vec<FileDef> = Vec::new();
+    let mut seen: HashSet<(String, usize)> = HashSet::new();
+    run_q(&q, tree.root_node(), bytes, |m, query| {
+        let decl = match cap(m, query, "decl") {
+            Some(n) => n,
+            None => return,
+        };
+        let name = match base_ident(decl, bytes, lang) {
+            Some((_, s)) => s,
+            None => return,
+        };
+        let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
+        let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
+        let raw_kind = hit_cap.map(|c| query.capture_names()[c.index as usize]).unwrap_or("symbol");
+        let line = outer.start_position().row + 1;
+        if !seen.insert((name.clone(), line)) {
+            return;
+        }
+        let mut sig = signature_of(outer, bytes);
+        if sig.len() > 200 {
+            sig.truncate(200);
+            sig.push('…');
+        }
+        out.push(FileDef {
+            name,
+            kind: raw_kind.to_string(),
+            line,
+            end_line: outer.end_position().row + 1,
+            sig,
+            doc: doc_block(outer, bytes).map(|d| {
+                let c = d.replace('\n', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+                if c.len() > 120 { format!("{}…", &c[..120]) } else { c }
+            }),
+            is_proto: raw_kind == "proto",
+        });
+    });
+    out.sort_by_key(|d| (d.line, d.end_line));
+    out
+}

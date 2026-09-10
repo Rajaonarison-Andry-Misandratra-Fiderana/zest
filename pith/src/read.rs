@@ -1,0 +1,295 @@
+//! The read half of the contract: `read`, `outline`, `at`.
+//!
+//! Every other pith verb answers a question ABOUT code. These three hand the agent the
+//! code itself, so a whole task can run without a generic file reader in the loop:
+//!
+//!   * `read <file>[:A-B]`  — line-numbered bytes, whole file or one range.
+//!   * `outline <file|dir>` — the skeleton: every definition, its span, its signature.
+//!   * `at <file>:<line>`   — the reverse lookup. A compiler error, a traceback frame
+//!     and a diff hunk all name a LINE; every pith verb wants a SYMBOL. This is the
+//!     bridge, and nothing else provided it.
+//!
+//! All three parse at most the files named, never the repo — a traceback with eight
+//! frames costs eight small parses, not eight repo sweeps.
+
+use crate::lang::Lang;
+use crate::model::Opts;
+use crate::query;
+use crate::verbs::friendly;
+use std::path::Path;
+
+/// Split `path:A-B` / `path:A` / `path` into its parts. A trailing `:N` is a range only
+/// when it parses as a number, so a Windows-ish or colon-bearing path is left alone.
+fn split_spec(spec: &str) -> (String, Option<(usize, usize)>) {
+    if let Some((p, tail)) = spec.rsplit_once(':') {
+        let (a, b) = match tail.split_once('-') {
+            Some((a, b)) => (a.parse::<usize>().ok(), b.parse::<usize>().ok()),
+            None => (tail.parse::<usize>().ok(), tail.parse::<usize>().ok()),
+        };
+        if let (Some(a), Some(b)) = (a, b) {
+            if !p.is_empty() {
+                return (p.to_string(), Some((a.max(1), b.max(a))));
+            }
+        }
+    }
+    (spec.to_string(), None)
+}
+
+/// Max lines `read` emits without an explicit range — past this the file is a browsing
+/// problem, not a reading one, and `outline` is the right first call.
+const READ_CAP: usize = 800;
+
+/// `read <file>[:A-B]` — the file's own bytes, line-numbered, whole or ranged.
+pub fn run_read(specs: &[String], opts: &Opts) -> i32 {
+    let mut worst = 0;
+    for spec in specs {
+        let (path, range) = split_spec(spec);
+        let src = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) => {
+                eprintln!("pith read: cannot read {}: {}", path, e);
+                worst = worst.max(1);
+                continue;
+            }
+        };
+        let lines: Vec<&str> = src.lines().collect();
+        let total = lines.len();
+        let (from, to) = match range {
+            Some((a, b)) => (a.min(total.max(1)), b.min(total)),
+            None => (1, total.min(READ_CAP)),
+        };
+        if from > total {
+            eprintln!("pith read: {} has {} line(s); {} is past the end", path, total, from);
+            worst = worst.max(1);
+            continue;
+        }
+        if opts.json {
+            println!(
+                r#"{{"path":{},"from":{},"to":{},"lines":{},"text":{}}}"#,
+                jstr(&path),
+                from,
+                to,
+                total,
+                jstr(&lines[from - 1..to].join("\n"))
+            );
+        } else {
+            println!("{}:{}-{}  ({} lines total)", path, from, to, total);
+            for (i, l) in lines[from - 1..to].iter().enumerate() {
+                println!("{}\t{}", from + i, l);
+            }
+            // Only an implicit truncation is worth announcing — an explicit range ended
+            // where the caller asked it to.
+            if to < total && range.is_none() {
+                println!(
+                    "… +{} more line(s) — `pith outline {}` for the map, or `pith read {}:{}-{}`",
+                    total - to,
+                    path,
+                    path,
+                    to + 1,
+                    (to + READ_CAP).min(total)
+                );
+            }
+        }
+    }
+    worst
+}
+
+fn jstr(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\t' => o.push_str("\\t"),
+            '\r' => o.push_str("\\r"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// Source files under `p`: the file itself, or every supported file in the directory
+/// tree (gitignore-honouring, same walk as everything else).
+fn targets(p: &str, opts: &Opts) -> Vec<String> {
+    let path = Path::new(p);
+    if path.is_file() {
+        return vec![p.to_string()];
+    }
+    crate::walk::collect(path, opts)
+        .into_iter()
+        .map(|q| q.strip_prefix("./").unwrap_or(&q).to_string_lossy().to_string())
+        .collect()
+}
+
+/// `outline <file|dir>` — the skeleton of a file: every definition, its line span, its
+/// signature, in source order. One line per definition, so a 2000-line file becomes 40
+/// lines an agent can actually hold, and the next call is a `show` of the one that
+/// matters instead of a blind read of the whole thing.
+pub fn run_outline(paths: &[String], opts: &Opts) -> i32 {
+    let mut files: Vec<String> = Vec::new();
+    for p in paths {
+        files.extend(targets(p, opts));
+    }
+    if files.is_empty() {
+        eprintln!("pith outline: no source file at {}", paths.join(", "));
+        return 1;
+    }
+    files.sort();
+    files.dedup();
+    let mut any = false;
+    let mut budget = opts.budget.max(1) * files.len().clamp(1, 4);
+    for f in &files {
+        let lang = match Lang::from_path(Path::new(f)) {
+            Some(l) => l,
+            None => continue,
+        };
+        let src = match std::fs::read(f) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(_) => continue,
+        };
+        let defs = query::file_defs(&src, lang);
+        if defs.is_empty() {
+            continue;
+        }
+        any = true;
+        if !opts.json {
+            println!("{}  ({} lines, {} definitions)", f, src.lines().count(), defs.len());
+        }
+        for d in &defs {
+            if budget == 0 {
+                println!("… budget reached (raise --budget, or --more)");
+                return 0;
+            }
+            budget -= 1;
+            if opts.json {
+                println!(
+                    r#"{{"path":{},"name":{},"kind":"{}","line":{},"end":{},"sig":{},"doc":{}}}"#,
+                    jstr(f),
+                    jstr(&d.name),
+                    friendly(&d.kind),
+                    d.line,
+                    d.end_line,
+                    jstr(&d.sig),
+                    d.doc.as_deref().map(jstr).unwrap_or_else(|| "null".into())
+                );
+            } else {
+                let span = if d.end_line > d.line { format!("{}-{}", d.line, d.end_line) } else { format!("{}", d.line) };
+                println!("  {:>11}  {:<10} {}", span, friendly(&d.kind), d.sig);
+            }
+        }
+    }
+    if !any {
+        eprintln!("pith outline: no definitions found in {}", paths.join(", "));
+        return 1;
+    }
+    0
+}
+
+/// `at <file>:<line> …` — which symbol owns this line?
+///
+/// The reverse of every other lookup, and the one an agent needs most often: a compiler
+/// error, a panic frame, a profiler sample and a diff hunk all speak in `file:line`.
+/// Takes several specs at once, so a whole traceback resolves in ONE call.
+pub fn run_at(specs: &[String], opts: &Opts) -> i32 {
+    let mut worst = 1;
+    for spec in specs {
+        let (path, range) = split_spec(spec);
+        let line = match range {
+            Some((a, _)) => a,
+            None => {
+                eprintln!("pith at: '{}' has no line — use <file>:<line> (`pith outline {}` for the whole file)", spec, path);
+                worst = worst.max(2);
+                continue;
+            }
+        };
+        let lang = match Lang::from_path(Path::new(&path)) {
+            Some(l) => l,
+            None => {
+                eprintln!("pith at: {} is not a source file pith parses", path);
+                worst = worst.max(2);
+                continue;
+            }
+        };
+        let src = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) => {
+                eprintln!("pith at: cannot read {}: {}", path, e);
+                worst = worst.max(2);
+                continue;
+            }
+        };
+        let all = query::file_defs(&src, lang);
+        // Every definition whose span covers the line, outermost first: an inner method
+        // inside a class inside a namespace is three answers, and the chain is the
+        // useful one — the innermost alone loses the container the agent must name.
+        let mut chain: Vec<&query::FileDef> =
+            all.iter().filter(|d| !d.is_proto && d.line <= line && line <= d.end_line).collect();
+        chain.sort_by_key(|d| (d.line, std::cmp::Reverse(d.end_line)));
+        let lines: Vec<&str> = src.lines().collect();
+        let text = lines.get(line.saturating_sub(1)).copied().unwrap_or("");
+        if opts.json {
+            println!(
+                r#"{{"path":{},"line":{},"text":{},"enclosing":[{}]}}"#,
+                jstr(&path),
+                line,
+                jstr(text),
+                chain
+                    .iter()
+                    .map(|d| format!(
+                        r#"{{"name":{},"kind":"{}","from":{},"to":{},"sig":{}}}"#,
+                        jstr(&d.name),
+                        friendly(&d.kind),
+                        d.line,
+                        d.end_line,
+                        jstr(&d.sig)
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            if !chain.is_empty() {
+                worst = 0;
+            }
+            continue;
+        }
+        match chain.last() {
+            None => {
+                println!("{}:{}  — top level (no enclosing definition)", path, line);
+                println!("  {}\t{}", line, text);
+            }
+            Some(inner) => {
+                worst = 0;
+                let owner: Vec<String> = chain.iter().map(|d| d.name.clone()).collect();
+                println!(
+                    "{}:{}  in  {}  ({}, lines {}-{})",
+                    path,
+                    line,
+                    owner.join(" › "),
+                    friendly(&inner.kind),
+                    inner.line,
+                    inner.end_line
+                );
+                println!("  sig  {}", inner.sig);
+                if let Some(d) = &inner.doc {
+                    println!("  doc  {}", d);
+                }
+            }
+        }
+        // A window around the line, so the answer carries the code, not just its name.
+        if !opts.json {
+            let k = if opts.context > 0 { opts.context } else { 3 };
+            let from = line.saturating_sub(k).max(1);
+            let to = (line + k).min(lines.len());
+            for i in from..=to {
+                println!("{}{}\t{}", if i == line { "→ " } else { "  " }, i, lines[i - 1]);
+            }
+            if let Some(inner) = chain.last() {
+                println!("  next: pith brief {}   ·   pith show {}", inner.name, inner.name);
+            }
+        }
+    }
+    worst
+}
