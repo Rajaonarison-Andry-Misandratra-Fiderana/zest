@@ -2158,6 +2158,13 @@ pub fn file_defs(src: &str, lang: Lang) -> Vec<FileDef> {
 /// already unparseable (a template dialect, a macro the grammar cannot see) does not
 /// block an edit; only an edit that makes things WORSE is refused.
 pub fn parse_errors(src: &str, lang: Lang) -> usize {
+    let masked;
+    let src = if matches!(lang, Lang::C | Lang::Cpp) {
+        masked = mask_c_attr_macros(src);
+        &*masked
+    } else {
+        src
+    };
     let tree = match parse_with(lang, src) {
         Some(t) => t,
         None => return 0,
@@ -2183,5 +2190,65 @@ pub fn parse_errors(src: &str, lang: Lang) -> usize {
             return n;
         }
         down = false;
+    }
+}
+
+
+/// GLib's attribute-like macros, as the C grammar sees them: an identifier where it
+/// expects a type (`g_autofree char *p`, `G_GNUC_UNUSED static …`), a stray one at
+/// file scope (`G_BEGIN_DECLS`), or one with arguments after a declarator
+/// (`G_GNUC_PRINTF (1, 2)`). All valid C that parses as an ERROR, so the gate refused
+/// correct edits to any GLib/GTK file. `g_auto(T)` / `g_autoptr(T)` parse fine.
+const C_ATTR_MACROS: &[&str] = &["g_autofree", "G_BEGIN_DECLS", "G_END_DECLS"];
+const C_ATTR_PREFIXES: &[&str] = &["G_GNUC_", "G_DEPRECATED", "GLIB_AVAILABLE_", "GLIB_DEPRECATED"];
+
+/// Blank those macros (and a same-line argument list) to spaces in the text the gate
+/// counts — byte offsets and newlines kept, never in what is written.
+fn mask_c_attr_macros(src: &str) -> std::borrow::Cow<'_, str> {
+    let b = src.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out: Option<Vec<u8>> = None;
+    let mut i = 0;
+    while i < b.len() {
+        if !ident(b[i]) || (i > 0 && ident(b[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < b.len() && ident(b[j]) {
+            j += 1;
+        }
+        let w = &src[i..j];
+        if C_ATTR_MACROS.contains(&w) || C_ATTR_PREFIXES.iter().any(|p| w.starts_with(p)) {
+            let mut k = j;
+            while k < b.len() && (b[k] == b' ' || b[k] == b'\t') {
+                k += 1;
+            }
+            if k < b.len() && b[k] == b'(' {
+                let mut depth = 0usize;
+                while k < b.len() && b[k] != b'\n' {
+                    if b[k] == b'(' {
+                        depth += 1;
+                    } else if b[k] == b')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            j = k + 1;
+                            break;
+                        }
+                    }
+                    k += 1;
+                }
+            }
+            let o = out.get_or_insert_with(|| b.to_vec());
+            for x in &mut o[i..j] {
+                *x = b' ';
+            }
+        }
+        i = j;
+    }
+    match out {
+        // Only ASCII spans were blanked, both ends on ASCII bytes: still UTF-8.
+        Some(v) => std::borrow::Cow::Owned(String::from_utf8(v).unwrap_or_else(|_| src.to_string())),
+        None => std::borrow::Cow::Borrowed(src),
     }
 }

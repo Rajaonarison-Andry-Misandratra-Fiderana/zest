@@ -409,3 +409,25 @@ fn expect_anchors_a_line_range_against_drift() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("drifted"), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(fs::read_to_string(d.join("notes.md")).unwrap(), "alpha\nBETA\ngamma\n", "nothing written");
 }
+
+#[test]
+fn glib_attribute_macros_do_not_trip_the_syntax_gate() {
+    // Valid C the C grammar reads as an ERROR: an identifier where a type goes, a stray
+    // one at file scope, an attribute with arguments. The gate must let it through…
+    let d = repo("glib");
+    let ok = "create k.h\n<<<\nG_BEGIN_DECLS\n\
+G_GNUC_UNUSED static int k(const char *p G_GNUC_UNUSED)\n{\n\
+\tg_autofree char *e = g_strdup(p);\n\treturn e != NULL;\n}\n\
+void say(const char *fmt, ...) G_GNUC_PRINTF (1, 2);\n\
+G_END_DECLS\n>>>\n";
+    fs::write(d.join("ok.txt"), ok).unwrap();
+    let o = run(&d, &["edit", "--plan", "ok.txt"]);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(fs::read_to_string(d.join("k.h")).unwrap().contains("g_autofree char *e"), "written verbatim, macros and all");
+
+    // …and still refuse what really is broken, macros or not.
+    fs::write(d.join("bad.txt"), "create bad.c\n<<<\nvoid f(void)\n{\n\tg_autofree char *e = NULL;\n>>>\n").unwrap();
+    let o = run(&d, &["edit", "--plan", "bad.txt"]);
+    assert_eq!(o.status.code(), Some(2), "an unbalanced body is still refused");
+    assert!(!d.join("bad.c").exists(), "and nothing is written");
+}
