@@ -87,12 +87,26 @@ fn take_scope(words: Vec<&str>) -> (Vec<String>, Option<String>, Option<String>)
             "--path" => scope = it.next().map(|s| s.to_string()),
             "--expect" => {
                 let rest: Vec<&str> = it.by_ref().collect();
-                expect = Some(rest.join(" "));
+                expect = Some(unquote(&rest.join(" ")));
             }
             _ => pos.push(w.to_string()),
         }
     }
     (pos, scope, expect)
+}
+
+
+/// `--expect "text"` anchors like `--expect text`: one pair of matching quotes around
+/// the whole anchor is shell habit, not source. A line that really holds the quotes
+/// still matches — `contains` on the inner text is only looser.
+fn unquote(s: &str) -> String {
+    let t = s.trim();
+    for q in ['"', '\'', '`'] {
+        if t.len() >= 2 && t.starts_with(q) && t.ends_with(q) {
+            return t[1..t.len() - 1].to_string();
+        }
+    }
+    t.to_string()
 }
 
 /// Read the `<<< … >>>` block that follows an op header. The delimiters must be alone

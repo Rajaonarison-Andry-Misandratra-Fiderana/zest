@@ -431,3 +431,17 @@ G_END_DECLS\n>>>\n";
     assert_eq!(o.status.code(), Some(2), "an unbalanced body is still refused");
     assert!(!d.join("bad.c").exists(), "and nothing is written");
 }
+
+#[test]
+fn expect_reads_the_same_with_or_without_quotes() {
+    let d = repo("expectq");
+    // Shell habit: the anchor arrives quoted. The quotes are not part of the line.
+    fs::write(d.join("q.txt"), "lines src/m.rs:3-3 --expect \"Adds two\"\n<<<\n/// Adds two integers.\n>>>\n").unwrap();
+    let o = run(&d, &["edit", "--plan", "q.txt"]);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(fs::read_to_string(d.join("src/m.rs")).unwrap().contains("/// Adds two integers."));
+    // A quoted anchor that is not on the line is still a refusal.
+    fs::write(d.join("n.txt"), "lines src/m.rs:3-3 --expect 'not here'\n<<<\nWRONG\n>>>\n").unwrap();
+    assert_eq!(run(&d, &["edit", "--plan", "n.txt"]).status.code(), Some(2));
+    assert!(fs::read_to_string(d.join("src/m.rs")).unwrap().contains("/// Adds two integers."), "untouched");
+}
