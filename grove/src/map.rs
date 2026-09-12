@@ -100,6 +100,7 @@ fn lang_name(l: pith::lang::Lang) -> &'static str {
         Java => "Java",
         Ruby => "Ruby",
         Cs => "C#",
+        Kt => "Kotlin",
     }
 }
 

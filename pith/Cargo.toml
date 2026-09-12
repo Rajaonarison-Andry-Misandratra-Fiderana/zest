@@ -23,6 +23,7 @@ tree-sitter-go = "0.21"
 tree-sitter-java = "0.21"
 tree-sitter-ruby = "0.21"
 tree-sitter-c-sharp = "0.21"
+tree-sitter-kotlin = "0.3.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

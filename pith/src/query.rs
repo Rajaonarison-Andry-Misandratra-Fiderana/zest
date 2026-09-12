@@ -263,7 +263,7 @@ fn enclosing_fn(n: Node, src: &[u8], lang: Lang) -> Option<String> {
     let mut cur = n.parent();
     while let Some(p) = cur {
         if lang.is_def_kind(p.kind()) {
-            if let Some(nm) = p.child_by_field_name("name").or_else(|| p.child_by_field_name("declarator")) {
+            if let Some(nm) = def_name_node(p, lang) {
                 if let Some((_, s)) = base_ident(nm, src, lang) {
                     return Some(s);
                 }
@@ -447,10 +447,7 @@ fn strip_doc_leaders(raw: &str) -> String {
 
 fn emit_sig(path: &str, node: Node, src: &[u8], rank: u8, hits: &mut Vec<Hit>) {
     let start = node.start_byte();
-    let end = node
-        .child_by_field_name("body")
-        .map(|b| b.start_byte())
-        .unwrap_or_else(|| node.end_byte());
+    let end = body_of(node).map(|b| b.start_byte()).unwrap_or_else(|| node.end_byte());
     let raw = std::str::from_utf8(&src[start..end.max(start)]).unwrap_or("");
     let mut sig_txt: String = raw.trim().replace('\n', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     if sig_txt.len() > 240 {
@@ -624,7 +621,7 @@ fn is_definition_name(n: Node, lang: Lang) -> bool {
         Some(p) => p,
         None => return false,
     };
-    if lang.is_def_kind(p.kind()) && p.child_by_field_name("name").map(|c| c.id()) == Some(n.id()) {
+    if lang.is_def_kind(p.kind()) && def_name_node(p, lang).map(|c| c.id()) == Some(n.id()) {
         return true;
     }
     if matches!(p.kind(), "function_declarator" | "init_declarator" | "variable_declarator")
@@ -751,7 +748,7 @@ pub fn locate_symbol(files: &[(String, String, Lang)], name: &str) -> Vec<DefLoc
                 let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
                 let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
                 let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
-                let body = outer.child_by_field_name("body").map(|b| (b.start_byte(), b.end_byte()));
+                let body = body_of(outer).map(|b| (b.start_byte(), b.end_byte()));
                 local.push(DefLoc {
                     path: label.clone(),
                     start_byte: outer.start_byte(),
@@ -915,7 +912,7 @@ fn params_of(node: Node, src: &[u8], lang: Lang) -> Vec<String> {
             node.child_by_field_name("declarator")
                 .and_then(|d| d.child_by_field_name("parameters"))
         })
-        .or_else(|| find_child_kind(node, &["parameter_list", "parameters", "formal_parameters"]));
+        .or_else(|| find_child_kind(node, &["parameter_list", "parameters", "formal_parameters", "function_value_parameters"]));
     let plist = match plist {
         Some(p) => p,
         None => return Vec::new(),
@@ -978,15 +975,33 @@ fn find_child_kind<'a>(node: Node<'a>, kinds: &[&str]) -> Option<Node<'a>> {
     None
 }
 
+/// The body node of a definition. Nearly every grammar exposes it as the `body` field;
+/// tree-sitter-kotlin names no fields at all, so fall back to the kinds that ARE a body
+/// there. Without this a Kotlin signature is the whole function, and `big` sees no
+/// function definition anywhere in a Kotlin tree.
+fn body_of<'a>(node: Node<'a>) -> Option<Node<'a>> {
+    node.child_by_field_name("body")
+        .or_else(|| find_child_kind(node, &["function_body", "class_body", "enum_class_body", "statements"]))
+}
+
+/// The name node of a definition. Same story as `body_of`: a field almost everywhere, and
+/// in Kotlin the declaration's own first leaf child. Restricted to Kotlin on purpose —
+/// in a lambda-bearing grammar the first leaf child of an ANONYMOUS definition is its
+/// first parameter, which would then be reported as the enclosing function's name.
+fn def_name_node<'a>(p: Node<'a>, lang: Lang) -> Option<Node<'a>> {
+    p.child_by_field_name("name").or_else(|| p.child_by_field_name("declarator")).or_else(|| {
+        (lang == Lang::Kt)
+            .then(|| (0..p.named_child_count()).filter_map(|i| p.named_child(i)).find(|c| lang.is_leaf(c.kind())))
+            .flatten()
+    })
+}
+
 /// The declaration text of `node` with its body cut off — the same slice `emit_sig`
 /// shows, whitespace-collapsed but NOT truncated (a doc consumer wants the whole
 /// signature, including a long generic bound).
 fn signature_of(node: Node, src: &[u8]) -> String {
     let start = node.start_byte();
-    let end = node
-        .child_by_field_name("body")
-        .map(|b| b.start_byte())
-        .unwrap_or_else(|| node.end_byte());
+    let end = body_of(node).map(|b| b.start_byte()).unwrap_or_else(|| node.end_byte());
     std::str::from_utf8(&src[start..end.max(start)])
         .unwrap_or("")
         .split_whitespace()
@@ -1125,7 +1140,7 @@ pub fn find_all_defs(files: &[(String, String, Lang)]) -> Vec<DefSize> {
                 let is_proto = hit_cap
                     .map(|c| query.capture_names()[c.index as usize] == "proto")
                     .unwrap_or(false);
-                if is_proto || outer.child_by_field_name("body").is_none() {
+                if is_proto || body_of(outer).is_none() {
                     return; // a declaration has no size worth reporting
                 }
                 let start = outer.start_position().row + 1;
@@ -1586,6 +1601,9 @@ fn is_exported(fn_node: Node, lang: Lang, name: &str) -> bool {
         Lang::Ruby => !name.starts_with('_'),
         // Java / C# state visibility in a modifier list on the declaration itself.
         Lang::Java | Lang::Cs => has_public_modifier(fn_node),
+        // Kotlin is the mirror image: public is the DEFAULT, so the surface is everything
+        // an explicit private/internal/protected does not take off it.
+        Lang::Kt => !has_kotlin_restriction(fn_node),
     }
 }
 
@@ -1602,6 +1620,32 @@ fn has_public_modifier(node: Node) -> bool {
         for kw in child.children(&mut c2) {
             if matches!(kw.kind(), "public" | "protected" | "internal") {
                 return true;
+            }
+        }
+    }
+    false
+}
+
+/// Kotlin's default visibility is public, so the question is the inverse of Java's: a
+/// declaration leaves the public surface only when it carries an explicit `private`,
+/// `internal` or `protected` in its modifier list. `public` is legal but redundant, and
+/// its absence means nothing.
+fn has_kotlin_restriction(node: Node) -> bool {
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        if child.kind() != "modifiers" {
+            continue;
+        }
+        let mut c2 = child.walk();
+        for m in child.children(&mut c2) {
+            if m.kind() != "visibility_modifier" {
+                continue;
+            }
+            let mut c3 = m.walk();
+            for kw in m.children(&mut c3) {
+                if matches!(kw.kind(), "private" | "internal" | "protected") {
+                    return true;
+                }
             }
         }
     }
@@ -2015,7 +2059,7 @@ pub fn locate_for_edit(
                     let hit_cap = m.captures.iter().find(|c| query.capture_names()[c.index as usize] != "decl");
                     let outer = hit_cap.map(|c| c.node).unwrap_or(decl);
                     let is_proto = hit_cap.map(|c| query.capture_names()[c.index as usize] == "proto").unwrap_or(false);
-                    let body = outer.child_by_field_name("body").map(|b| (b.start_byte(), b.end_byte()));
+                    let body = body_of(outer).map(|b| (b.start_byte(), b.end_byte()));
                     ds.push((
                         got,
                         DefLoc {

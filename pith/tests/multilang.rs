@@ -519,6 +519,75 @@ fn cs_members_include_properties_and_fields() {
     assert!(!ex.contains(&"Apply"), "private not exported: {:?}", ex);
 }
 
+// ── Kotlin ─────────────────────────────────────────────────────────────────
+// tree-sitter-kotlin names NO fields, so this pack addresses every child positionally or
+// by kind. These tests pin that: a name resolved through `navigation_suffix`, a body
+// found without a `body` field, and the inverted visibility rule (public by default).
+
+const KT: &str = r#"
+package demo
+
+class Counter(private val step: Int) {
+    companion object { const val ZERO = 0 }
+    var value: Int = 0
+
+    /** Bump it. */
+    fun bump(by: Int): Int {
+        var x = 0
+        x = by
+        value += x
+        return apply(x)
+    }
+
+    private fun apply(n: Int): Int = n + step
+}
+
+interface Talker { fun talk(): String }
+
+object Registry { val all = mutableMapOf<String, Counter>() }
+
+enum class Color(val hex: Int) { RED(0xff0000) }
+
+typealias Handler = (String) -> Unit
+
+fun topLevel(c: Counter): Int = c.bump(1)
+"#;
+
+#[test]
+fn kt_defs_cover_class_object_interface_enum_and_typealias() {
+    for name in ["Counter", "bump", "Talker", "Registry", "Color", "Handler", "topLevel"] {
+        assert!(!find(Lang::Kt, "a.kt", KT, Cmd::Defs(name.into())).is_empty(), "no def for {}", name);
+    }
+}
+
+#[test]
+fn kt_callers_resolve_through_the_navigation_suffix() {
+    // `c.bump(1)` — the name lives one level down, in a navigation_suffix, and the
+    // enclosing function has no `name` field to read it from either.
+    let c = find(Lang::Kt, "a.kt", KT, Cmd::Callers("bump".into()));
+    assert!(c.iter().any(|h| h.extra.as_deref() == Some("in topLevel()")), "{:?}", lines(&c));
+    let a = find(Lang::Kt, "a.kt", KT, Cmd::Callers("apply".into()));
+    assert!(a.iter().any(|h| h.extra.as_deref() == Some("in bump()")), "{:?}", lines(&a));
+}
+
+#[test]
+fn kt_writes_separate_the_local_from_the_property() {
+    let w = find(Lang::Kt, "a.kt", KT, Cmd::Writes("x".into()));
+    assert_eq!(lines(&w).len(), 2, "declaration + assignment: {:?}", lines(&w));
+    assert!(!find(Lang::Kt, "a.kt", KT, Cmd::Writes("value".into())).is_empty(), "`value += x`");
+}
+
+#[test]
+fn kt_members_and_the_inverted_visibility_rule() {
+    let m = find(Lang::Kt, "a.kt", KT, Cmd::Members("Counter".into()));
+    assert!(m.len() >= 3, "{:?}", lines(&m));
+    // Kotlin is public BY DEFAULT: the surface is what `private` does not remove.
+    let g = build_graph(&[("a.kt".into(), KT.into(), Lang::Kt)]);
+    let ex = g.exported_names();
+    assert!(ex.contains(&"bump"), "default visibility is public: {:?}", ex);
+    assert!(!ex.contains(&"apply"), "private is off the surface: {:?}", ex);
+}
+
 /// A Python body starts at the first STATEMENT, four columns in — so a plan that writes
 /// its block indented (the only way it reads correctly) used to land it indented twice,
 /// and a two-statement body came out with the first line deeper than the rest.

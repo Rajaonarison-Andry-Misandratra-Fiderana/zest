@@ -607,5 +607,6 @@ fn lang_name(l: Lang) -> &'static str {
         Lang::Java => "Java",
         Lang::Ruby => "Ruby",
         Lang::Cs => "C#",
+        Lang::Kt => "Kotlin",
     }
 }

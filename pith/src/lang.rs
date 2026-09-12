@@ -24,13 +24,14 @@ pub enum Lang {
     Java,
     Ruby,
     Cs,
+    Kt,
 }
 
 use Lang::*;
 
 impl Lang {
     /// Every supported language — used to precompile query packs up front.
-    pub const ALL: [Lang; 12] = [C, Cpp, Rust, Js, Ts, Tsx, Php, Py, Go, Java, Ruby, Cs];
+    pub const ALL: [Lang; 13] = [C, Cpp, Rust, Js, Ts, Tsx, Php, Py, Go, Java, Ruby, Cs, Kt];
 
     /// Detect the language from a file extension. None → not a supported source file.
     /// `.c`/`.h` stay C (C-first, and the C grammar is what the C tests pin); the
@@ -50,6 +51,8 @@ impl Lang {
             "java" => Some(Java),
             "rb" | "rake" | "gemspec" => Some(Ruby),
             "cs" => Some(Cs),
+            // `.kts` is a Kotlin script (Gradle build files, `main.kts`) — same grammar.
+            "kt" | "kts" => Some(Kt),
             _ => None,
         }
     }
@@ -67,6 +70,7 @@ impl Lang {
         "java", // Java
         "rb", "rake", "gemspec", // Ruby
         "cs", // C#
+        "kt", "kts", // Kotlin
     ];
 
     pub fn ts_language(self) -> Language {
@@ -83,6 +87,7 @@ impl Lang {
             Java => tree_sitter_java::language(),
             Ruby => tree_sitter_ruby::language(),
             Cs => tree_sitter_c_sharp::language(),
+            Kt => tree_sitter_kotlin::language(),
         }
     }
 
@@ -101,6 +106,7 @@ impl Lang {
             Java => DEFS_JAVA,
             Ruby => DEFS_RUBY,
             Cs => DEFS_CS,
+            Kt => DEFS_KT,
         }
     }
     pub fn refs_q(self) -> &'static str {
@@ -116,6 +122,7 @@ impl Lang {
             Java => REFS_JAVA,
             Ruby => REFS_RUBY,
             Cs => REFS_CS,
+            Kt => REFS_KT,
         }
     }
     pub fn calls_q(self) -> &'static str {
@@ -130,6 +137,7 @@ impl Lang {
             Java => CALLS_JAVA,
             Ruby => CALLS_RUBY,
             Cs => CALLS_CS,
+            Kt => CALLS_KT,
         }
     }
     pub fn writes_q(self) -> &'static str {
@@ -144,6 +152,7 @@ impl Lang {
             Java => WRITES_JAVA,
             Ruby => WRITES_RUBY,
             Cs => WRITES_CS,
+            Kt => WRITES_KT,
         }
     }
     pub fn members_q(self) -> &'static str {
@@ -159,6 +168,7 @@ impl Lang {
             Java => MEMBERS_JAVA,
             Ruby => MEMBERS_RUBY,
             Cs => MEMBERS_CS,
+            Kt => MEMBERS_KT,
         }
     }
     /// Broad symbol query — a SUPERSET of `defs_q` that also captures struct/union
@@ -179,6 +189,7 @@ impl Lang {
             Java => SYMBOLS_JAVA,
             Ruby => SYMBOLS_RUBY,
             Cs => SYMBOLS_CS,
+            Kt => SYMBOLS_KT,
         }
     }
 
@@ -201,6 +212,9 @@ impl Lang {
             Java => matches!(kind, "identifier" | "type_identifier"),
             Ruby => matches!(kind, "identifier" | "constant" | "simple_symbol"),
             Cs => kind == "identifier",
+            // Kotlin splits every name in two: `simple_identifier` for values and
+            // functions, `type_identifier` for classes, objects and type aliases.
+            Kt => matches!(kind, "simple_identifier" | "type_identifier"),
         }
     }
 
@@ -255,6 +269,18 @@ impl Lang {
                 "qualified_name" => n.child_by_field_name("name"),
                 _ => None,
             },
+            // tree-sitter-kotlin names no fields at all, so the trailing name is reached
+            // by kind: `x.f` is (navigation_expression … (navigation_suffix (simple_identifier)))
+            // and the left-hand side of `obj.field = v` wears the same suffix inside a
+            // directly_assignable_expression — which is what makes `writes` name the
+            // FIELD there rather than the receiver.
+            Kt => match n.kind() {
+                "navigation_expression" | "directly_assignable_expression" => {
+                    named_of_kind(n, "navigation_suffix").and_then(|s| named_of_kind(s, "simple_identifier"))
+                }
+                "navigation_suffix" => named_of_kind(n, "simple_identifier"),
+                _ => None,
+            },
         }
     }
 
@@ -274,6 +300,7 @@ impl Lang {
                 | "parenthesized_expression"
                 | "init_declarator"
                 | "variable_name" // PHP $x wraps (name)
+                | "directly_assignable_expression" // Kotlin `x = …`, `xs[i] = …`
         )
     }
 
@@ -302,6 +329,17 @@ impl Lang {
                     | "constructor_declaration"
                     | "local_function_statement"
                     | "lambda_expression"
+            ),
+            // A Kotlin property accessor is a scope of its own, and so is the trailing
+            // lambda that carries most of the language's control flow.
+            Kt => matches!(
+                kind,
+                "function_declaration"
+                    | "secondary_constructor"
+                    | "anonymous_function"
+                    | "lambda_literal"
+                    | "getter"
+                    | "setter"
             ),
         }
     }
@@ -342,6 +380,17 @@ impl Lang {
                     | "field_declaration"
                     | "event_field_declaration"
                     | "enum_member_declaration"
+            ),
+            Kt => matches!(
+                kind,
+                "function_declaration"
+                    | "property_declaration"
+                    | "secondary_constructor"
+                    | "companion_object"
+                    | "object_declaration"
+                    | "class_declaration"
+                    | "type_alias"
+                    | "enum_entry"
             ),
         }
     }
@@ -423,6 +472,25 @@ impl Lang {
                             && gp.child_by_field_name("function").map(|c| c.id()) == Some(p.id())
                     }).unwrap_or(false)
             }
+            // Kotlin has no fields: the callee is simply the FIRST named child of the
+            // call, and `x.f()` puts the name one level down, in the navigation_suffix of
+            // that first child. `Base()` in a delegation or an annotation is a
+            // constructor_invocation, which is a call edge like any other.
+            Kt => {
+                let first_is = |c: Node, want: Node| c.named_child(0).map(|k| k.id()) == Some(want.id());
+                if p.kind() == "call_expression" && first_is(p, n) {
+                    return true;
+                }
+                if p.kind() == "navigation_suffix" {
+                    if let Some(nav) = p.parent().filter(|g| g.kind() == "navigation_expression") {
+                        if let Some(call) = nav.parent() {
+                            return call.kind() == "call_expression" && first_is(call, nav);
+                        }
+                    }
+                    return false;
+                }
+                p.kind() == "user_type" && p.parent().map(|g| g.kind() == "constructor_invocation").unwrap_or(false)
+            }
         }
     }
 }
@@ -433,7 +501,14 @@ impl Lang {
 /// `comment`, tree-sitter-rust splits it into `line_comment` / `block_comment`. Without
 /// the Rust names, every `///` doc block in a Rust file is invisible.
 pub fn is_comment_kind(kind: &str) -> bool {
-    matches!(kind, "comment" | "line_comment" | "block_comment")
+    matches!(kind, "comment" | "line_comment" | "block_comment" | "multiline_comment")
+}
+
+/// First named child of `n` with kind `k`. The escape hatch for a grammar that names no
+/// fields (tree-sitter-kotlin names none at all), where a child can only be reached by
+/// its kind — `child_by_field_name` returns None for every field there.
+fn named_of_kind<'a>(n: Node<'a>, k: &str) -> Option<Node<'a>> {
+    (0..n.named_child_count()).filter_map(|i| n.named_child(i)).find(|c| c.kind() == k)
 }
 
 /// Is `kind` an annotation that sits BETWEEN a doc block and the item it documents
@@ -904,4 +979,61 @@ const SYMBOLS_CS: &str = r#"
     (property_declaration name: (identifier) @decl) @field
     (field_declaration (variable_declaration (variable_declarator (identifier) @decl))) @field
     (enum_member_declaration name: (identifier) @decl) @enumconst
+"#;
+
+// ── Kotlin (tree-sitter-kotlin) ─────────────────────────────────────────────
+// This grammar names NO fields, so every pattern here addresses children positionally or
+// by kind, and `member_field` walks by kind too. Two shapes carry most of it: a
+// declaration's own name is its first `simple_identifier` / `type_identifier` child, and
+// a call is `(call_expression <callee> (call_suffix …))`.
+//
+// `interface`, `data class`, `enum class` and `annotation class` all parse as
+// `class_declaration` — one pattern covers the lot. A `val`/`var` is a
+// `property_declaration`, which is also how a LOCAL is spelled, so the ones that are
+// symbols are anchored to `source_file` / `class_body` / `enum_class_body` rather than
+// matched everywhere — the same rule the Python pack uses for module-level assignments.
+
+const DEFS_KT: &str = r#"
+    (function_declaration (simple_identifier) @decl) @fn
+    (class_declaration (type_identifier) @decl) @agg
+    (object_declaration (type_identifier) @decl) @agg
+    (companion_object (type_identifier) @decl) @agg
+    (type_alias (type_identifier) @decl) @td
+    (property_declaration (variable_declaration (simple_identifier) @decl) (lambda_literal)) @fn
+    (property_declaration (variable_declaration (simple_identifier) @decl) (anonymous_function)) @fn
+    (source_file (property_declaration (variable_declaration (simple_identifier) @decl)) @const)
+    (class_body (property_declaration (variable_declaration (simple_identifier) @decl)) @const)
+    (enum_class_body (property_declaration (variable_declaration (simple_identifier) @decl)) @const)
+"#;
+const REFS_KT: &str = r#"
+    (simple_identifier) @id
+    (type_identifier) @id
+"#;
+// The callee is the first named child; `call_suffix` holds the argument list AND the
+// trailing lambda, which is the right span for `--arg` in a language where the most
+// interesting argument is usually the block.
+const CALLS_KT: &str = r#"
+    (call_expression . (_) @fn (call_suffix) @args) @call
+    (constructor_invocation (user_type (type_identifier) @fn) (value_arguments) @args) @call
+"#;
+const WRITES_KT: &str = r#"
+    (assignment . (_) @lhs) @w
+    (property_declaration (variable_declaration (simple_identifier) @lhs)) @w
+"#;
+const MEMBERS_KT: &str = r#"
+    (class_declaration (type_identifier) @n (class_body) @body)
+    (class_declaration (type_identifier) @n (enum_class_body) @body)
+    (object_declaration (type_identifier) @n (class_body) @body)
+"#;
+const SYMBOLS_KT: &str = r#"
+    (function_declaration (simple_identifier) @decl) @fn
+    (class_declaration (type_identifier) @decl) @class
+    (object_declaration (type_identifier) @decl) @class
+    (companion_object (type_identifier) @decl) @class
+    (type_alias (type_identifier) @decl) @typedef
+    (class_parameter (simple_identifier) @decl) @field
+    (enum_entry (simple_identifier) @decl) @enumconst
+    (class_body (property_declaration (variable_declaration (simple_identifier) @decl)) @field)
+    (enum_class_body (property_declaration (variable_declaration (simple_identifier) @decl)) @field)
+    (source_file (property_declaration (variable_declaration (simple_identifier) @decl)) @const)
 "#;

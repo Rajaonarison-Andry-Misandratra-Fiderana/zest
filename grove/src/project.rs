@@ -216,7 +216,7 @@ pub fn detect() -> Project {
     if let Some(m) = first_existing(&["build.gradle", "build.gradle.kts"]) {
         let w = if exists("gradlew") { "./gradlew" } else { "gradle" };
         chains.push(Toolchain {
-            name: "Java / Gradle",
+            name: "JVM / Gradle",
             manifest: m,
             build: Some(format!("{} build", w)),
             test: Some(format!("{} test", w)),
