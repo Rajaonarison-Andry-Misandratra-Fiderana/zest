@@ -35,7 +35,7 @@ question. Spend tokens reasoning, not searching — and never cite an unproven c
 ## Rule 1 — the boundary (what zest owns, what grep still owns)
 
 zest is not a general search engine. It owns **structure** in the languages it parses:
-C, C++, Rust, JavaScript, TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#. Inside that
+C, C++, Rust, JavaScript, TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#, Kotlin. Inside that
 domain — reachability, callback wiring, callers, mutation versus read, blast radius,
 symbol-level history, docs proved against code — a text tool is the wrong answer, and
 `zest.md` (or `zest install`) has the question-by-question table. Outside it, a zest
@@ -299,7 +299,7 @@ escape**, which is exactly where a JSON patch format goes wrong. Any op takes
 Ops come in two families. **By symbol**, resolved through the AST:
 
 ```
-body   <sym>          replace the body                      (block)
+body   <sym>          replace the body, braces included     (block)
 decl   <sym>          replace the whole definition          (block)
 insert <sym>          splice new code in after it           (block)
 delete <sym>          remove the whole definition — its doc block goes with it

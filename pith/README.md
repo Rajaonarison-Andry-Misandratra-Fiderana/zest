@@ -9,7 +9,7 @@ pith is two things behind one binary:
   `apply` lands edits that can't drift and roll back on a failing check, `history`
   gives change context. No LLM in any of it; exact AST + git + compiler.
 
-Supports **C, C++, Rust, JavaScript, TypeScript/TSX, PHP, Python, Go, Java, Ruby and C#** — language picked per file, so a mixed
+Supports **C, C++, Rust, JavaScript, TypeScript/TSX, PHP, Python, Go, Java, Ruby, C# and Kotlin** — language picked per file, so a mixed
 repo just works. It is one of the five tools behind the `zest` command; run
 `zest guide` for the whole loop and for where zest stops and `grep` starts.
 

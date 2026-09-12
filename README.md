@@ -6,7 +6,7 @@
 
 **Code search built for AI assistants, not for people.**
 
-`C · C++ · Rust · JavaScript · TypeScript/TSX · PHP · Python · Go · Java · Ruby · C#`
+`C · C++ · Rust · JavaScript · TypeScript/TSX · PHP · Python · Go · Java · Ruby · C# · Kotlin`
 
 </div>
 

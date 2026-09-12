@@ -10,7 +10,7 @@ pub const ZEST_MD: &str = r#"# Using zest in this project — MANDATORY
 **zest is installed here and is the REQUIRED first tool for every structural code
 question.** One binary, five tools, deterministic: exact AST + git, **no LLM, no index,
 no network**, sub-second, real exit codes. Languages: C, C++, Rust, JavaScript,
-TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#.
+TypeScript/TSX, PHP, Python, Go, Java, Ruby, C#, Kotlin.
 
 ## The rule — and where it stops
 
@@ -135,6 +135,7 @@ zest pith edit --plan F --check '<cmd>'   WRITE THE CHANGE — atomic multi-edit
                   move <sym> <path> · rename <old> <new>
       by path:    create <path> · prepend <path> · append <path> · lines <path>:A-B
       one op per line; new code goes in a <<< … >>> block, verbatim, no escaping
+      body replaces the body NODE — braces included (a braceless block is wrapped)
       … --dry-run to preview · --path on any op to disambiguate a name
 
 zest peel when|blame|suspects <sym>       history of its lines · owners · ranked culprits
@@ -147,6 +148,22 @@ zest guide                        the full cheat-sheet, baked into the binary
 
 Every command takes `--json`. Most take `--budget N` (rows), `--path <substr>` (scope —
 use it on common names) and `--since <ref>` (only what changed since a git ref).
+
+## Getting the call right — the four slips that produce a WRONG answer
+
+1. **Call it from inside the repo.** Every tool scopes to the git toplevel, so a call made
+   from a scratch or temp directory walks that directory instead and answers "not found"
+   for the whole project. pith prints `0 source files under <dir>` when that happens —
+   that line means NOTHING WAS SEARCHED, never that the symbol does not exist.
+2. **Scope a homonym.** Resolution is per definition SITE; a bare query on a name defined
+   twice answers as the union of them. `zest pith defs <name>` lists the namesakes,
+   `--path <substr>` picks one, and every verb and every edit op takes it.
+3. **`body <sym>` replaces the body NODE, braces included** — and only ever a real
+   definition, never a prototype or a header declaration. A block that writes just the
+   statements is wrapped for you. To change a signature or a declaration, use `decl`.
+4. **Read the exit code before the text.** `0` found · `1` not-found / refuted / dead,
+   which is an ANSWER and not a reason to re-ask grep · `2` the command itself was wrong,
+   and the line printed names the fix. A tool that refuses has written nothing.
 
 ## Non-negotiable
 
@@ -186,7 +203,7 @@ fn pointer_block() -> String {
     format!(
         "{}\n\
 ## 🔴 Code navigation — zest is MANDATORY in this repo\n\
-This project ships [zest.md](zest.md). **Any structural question about code — callers, callees, reachability, wiring, membership, existence, blast radius, when it changed — goes to `zest` FIRST, in one call, before grep/rg/find/Read.** Deterministic AST + git, no LLM, no index, real exit codes (C, C++, Rust, JS, TS/TSX, PHP, Python, Go, Java, Ruby, C#). Reaching for a text tool on a structural question is a defect here.\n\
+This project ships [zest.md](zest.md). **Any structural question about code — callers, callees, reachability, wiring, membership, existence, blast radius, when it changed — goes to `zest` FIRST, in one call, before grep/rg/find/Read.** Deterministic AST + git, no LLM, no index, real exit codes (C, C++, Rust, JS, TS/TSX, PHP, Python, Go, Java, Ruby, C#, Kotlin). Reaching for a text tool on a structural question is a defect here.\n\
 \n\
 | Question | Command |\n\
 |---|---|\n\
