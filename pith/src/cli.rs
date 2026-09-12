@@ -111,7 +111,8 @@ EDIT PLAN (for `edit`)
     take a `<<<` … `>>>` block, so the code goes in verbatim — nothing to escape.
     Add `--path <substr>` to any op to disambiguate a name defined more than once.
 
-        body   <sym>          replace the body           (needs a block)
+        body   <sym>          replace the body, braces included — a block that
+                              writes only the statements is wrapped for you
         decl   <sym>          replace the whole definition, signature included
         insert <sym>          splice new code in after that definition
         delete <sym>          remove the whole definition (its doc block goes with it)

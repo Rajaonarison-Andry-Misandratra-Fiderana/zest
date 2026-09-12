@@ -119,7 +119,12 @@ fn take_block(lines: &mut std::iter::Peekable<std::str::Lines>, op: &str, n: usi
     }
     match lines.next() {
         Some(l) if l.trim() == "<<<" => {}
-        _ => return Err(format!("line {}: `{}` needs a <<< … >>> text block", n, op)),
+        _ => {
+            return Err(format!(
+                "line {}: `{}` carries new source, so it needs a block on the FOLLOWING lines:\n    {} <target>\n    <<<\n    …the code, verbatim…\n    >>>",
+                n, op, op
+            ))
+        }
     }
     let mut body = String::new();
     for l in lines.by_ref() {
@@ -248,6 +253,23 @@ fn own_indent(src: &str, start: usize) -> usize {
     }
 }
 
+/// The block a `body` op carries replaces the body NODE, braces included. Writing only
+/// the statements is the common slip, and it lands an unbalanced file whose only symptom
+/// is the syntax gate saying "check the braces" — a complaint about the result, not about
+/// the cause. The shape is still known here, so add them rather than refuse: a block that
+/// already opens with `{` is passed through byte-identical, and a braceless one is closed
+/// at the indentation of the line the body opens on.
+fn wrap_body(src: Option<&str>, start: usize, end: usize, text: &str) -> String {
+    let body = text.trim_end();
+    let src = match src {
+        Some(s) if s[start..end].starts_with('{') && !body.trim_start().starts_with('{') => s,
+        _ => return body.to_string(),
+    };
+    let line = src[..start].rsplit('\n').next().unwrap_or("");
+    let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    format!("{{\n{}\n{}}}", body, indent)
+}
+
 /// Extend a definition's start backwards over the doc comment attached to it.
 ///
 /// The AST node begins at `fn`, so a plain byte-range delete or move leaves the `///`
@@ -316,13 +338,39 @@ fn one_def<'a>(
     global: Option<&str>,
 ) -> Result<&'a query::DefLoc, String> {
     let all = defs.get(sym).map(|v| v.as_slice()).unwrap_or(&[]);
-    let keep: Vec<&query::DefLoc> = all
-        .iter()
-        .filter(|d| !d.is_proto)
-        .filter(|d| [scope.as_deref(), global].into_iter().flatten().all(|f| d.path.contains(f)))
-        .collect();
+    let in_scope = |d: &query::DefLoc| {
+        [scope.as_deref(), global].into_iter().flatten().all(|f| d.path.contains(f))
+    };
+    let keep: Vec<&'a query::DefLoc> = all.iter().filter(|d| !d.is_proto).filter(|d| in_scope(d)).collect();
+    // A declaration the grammar did not mark `proto` still carries no body. When a real
+    // definition of the name also exists, that is the one every op means — otherwise
+    // `body` silently aimed at the header and the only symptom was a brace complaint
+    // from the syntax gate, several ops away from the cause.
+    let keep: Vec<&'a query::DefLoc> = if keep.iter().any(|d| d.body.is_some()) {
+        keep.into_iter().filter(|d| d.body.is_some()).collect()
+    } else {
+        keep
+    };
     match keep.len() {
-        0 => Err(format!("no definition of '{}' found (refusing — nothing to edit)", sym)),
+        0 => {
+            // Distinguish "this name is nowhere" from "this name is only declared here":
+            // the second is decl/def homonymy, and naming it is the whole diagnosis.
+            let decls: Vec<String> =
+                all.iter().filter(|d| in_scope(d)).map(|d| format!("{}:{}", d.path, d.start_line)).collect();
+            if decls.is_empty() {
+                Err(format!(
+                    "no definition of '{}' found (refusing — nothing to edit) — `pith defs {}` lists every site of that name, `pith symbols {}` says whether it exists at all, and a run from outside the repo searches the wrong tree",
+                    sym, sym, sym
+                ))
+            } else {
+                Err(format!(
+                    "'{}' is only DECLARED in this tree, never defined ({}) — `body` needs a definition; use `decl` to rewrite the declaration, or `pith defs {}` to see every site",
+                    sym,
+                    decls.join(", "),
+                    sym
+                ))
+            }
+        }
         1 => Ok(keep[0]),
         k => {
             let sites: Vec<String> = keep.iter().map(|d| format!("{}:{}", d.path, d.start_line)).collect();
@@ -369,8 +417,10 @@ fn resolve(pairs: &Files, ops: &[Op], global: Option<&str>) -> Result<Vec<Splice
                 let (s, e) = d.body.ok_or_else(|| {
                     format!("'{}' has no body — use `decl` to replace the whole definition", sym)
                 })?;
-                let s = file_of(&d.path).map(|(src, _)| own_indent(src, s)).unwrap_or(s);
-                out.push(Splice::at(&d.path, s, e, text.trim_end().to_string(), format!("body {}", sym)));
+                let src = file_of(&d.path).map(|(src, _)| src);
+                let text = wrap_body(src, s, e, text);
+                let s = src.map(|src| own_indent(src, s)).unwrap_or(s);
+                out.push(Splice::at(&d.path, s, e, text, format!("body {}", sym)));
             }
             Op::Decl { sym, scope, text } => {
                 let d = one_def(&defs, sym, scope, global)?;
@@ -650,6 +700,18 @@ pub fn restore(changes: &[FileChange]) {
     }
 }
 
+/// Run a `--check` command, and answer whether it really passed.
+///
+/// A check is only worth something if a failure inside it is visible, and a plain
+/// `sh -c` hides the most common one: `cargo test | tail -20` exits with `tail`'s status,
+/// so a red suite reports as "applied + verified" and the edit stays on disk. `pipefail`
+/// gives the pipeline the status of the first command that failed. A shell that does not
+/// know the option complains into /dev/null and then runs the command exactly as before.
+pub fn run_check(cmd: &str) -> bool {
+    let wrapped = format!("set -o pipefail 2>/dev/null\n{}", cmd);
+    matches!(Command::new("sh").arg("-c").arg(&wrapped).status(), Ok(s) if s.success())
+}
+
 // ── the CLI shim ────────────────────────────────────────────────────────────
 
 /// `edit --plan F [--check "cmd"] [--dry-run] [--path P]`
@@ -696,8 +758,7 @@ pub fn run_edit(pairs: &Files, opts: &Opts) -> i32 {
     }
 
     if let Some(cmd) = &opts.check {
-        let status = Command::new("sh").arg("-c").arg(cmd).status();
-        if !matches!(status, Ok(s) if s.success()) {
+        if !run_check(cmd) {
             restore(&changes);
             eprintln!("pith edit: check `{}` FAILED → rolled back {} file(s) (no change)", cmd, changes.len());
             return 1;
@@ -730,6 +791,20 @@ mod tests {
         assert!(matches!(&ops[2], Op::Rename { from, to, .. } if from == "old" && to == "new"));
         assert!(parse_plan("body add\n<<<\nx\n").is_err(), "unclosed block must fail");
         assert!(parse_plan("frobnicate x").is_err(), "unknown op must fail");
+    }
+
+    /// A `body` block that writes only the statements is the common slip. It must come
+    /// back balanced, closed at the indentation of the line the body opens on — and a
+    /// block that already carries its braces must come back byte-identical.
+    #[test]
+    fn braceless_body_gets_its_braces() {
+        let src = "    fn f() {\n        old();\n    }\n";
+        let start = src.find('{').unwrap();
+        let end = src.rfind('}').unwrap() + 1;
+        assert_eq!(wrap_body(Some(src), start, end, "        new();"), "{\n        new();\n    }");
+        assert_eq!(wrap_body(Some(src), start, end, "{ new(); }"), "{ new(); }");
+        // No source, or a body that does not open with a brace (Python), is left alone.
+        assert_eq!(wrap_body(None, start, end, "new()"), "new()");
     }
 
     /// Splices land highest-offset-first, so earlier offsets stay valid.

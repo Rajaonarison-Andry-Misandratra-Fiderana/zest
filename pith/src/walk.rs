@@ -160,6 +160,17 @@ pub fn collect_pairs(root: &std::path::Path, opts: &Opts) -> Vec<(String, String
     if skipped > 0 {
         eprintln!("pith: {} large file(s) skipped (>{} KB, likely generated/vendored)", skipped, MAX_FILE_BYTES / 1024);
     }
+    // Zero parsed files is not "no match" — it is "nothing was searched". Outside a git
+    // repo `project_root()` falls back to `.`, so a run from a scratch directory answers
+    // "no definition" for every symbol in the project, and that reads as a fact. Say what
+    // was actually walked instead, or the false negative is credible.
+    if out.is_empty() {
+        let shown = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        eprintln!(
+            "pith: 0 source files under {} — nothing was searched, so every answer is empty by construction (cd into the project, or drop --path/--since)",
+            shown.display()
+        );
+    }
     out
 }
 

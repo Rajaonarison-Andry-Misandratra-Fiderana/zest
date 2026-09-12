@@ -239,6 +239,23 @@ fn edit_lands_every_op_atomically() {
     assert!(main.contains("\"add\" here is prose"), "string/comment untouched: {}", main);
 }
 
+/// The two slips that cost the most time in the field, fixed at the source rather than
+/// documented: a `body` block that writes only the statements, and a name DECLARED in one
+/// file and defined in another. The block lands balanced, and it lands in the definition —
+/// aiming at the prototype used to surface as a brace complaint from the syntax gate.
+#[test]
+fn body_wraps_bare_statements_and_skips_the_prototype() {
+    let d = multi_repo("bare_body");
+    fs::write(d.join("plan.txt"), "body add\n<<<\n    return a + b;\n>>>\n").unwrap();
+    let out = run(&d, &["edit", "--plan", "plan.txt", "--check", "cc -fsyntax-only lib.c main.c"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let lib = fs::read_to_string(d.join("lib.c")).unwrap();
+    assert!(lib.contains("return a + b"), "body replaced: {}", lib);
+    assert_eq!(lib.matches('{').count(), 1, "exactly one brace pair: {}", lib);
+    let main = fs::read_to_string(d.join("main.c")).unwrap();
+    assert!(!main.contains("return a + b"), "the prototype must be untouched: {}", main);
+}
+
 #[test]
 fn edit_rolls_back_every_file_when_the_check_fails() {
     let d = multi_repo("rollback");
@@ -253,6 +270,19 @@ fn edit_rolls_back_every_file_when_the_check_fails() {
     assert_eq!(out.status.code(), Some(1), "a failing check is exit 1");
     let after = (fs::read_to_string(d.join("lib.c")).unwrap(), fs::read_to_string(d.join("main.c")).unwrap());
     assert_eq!(before, after, "both files must be byte-identical after a rollback");
+}
+
+/// A `--check` that ends in a pipe used to report the status of the LAST stage, so
+/// `cargo test | tail` turned a red suite into "applied + verified" and left the edit on
+/// disk. The check is run with `pipefail`, so the failure is the pipeline's failure.
+#[test]
+fn a_piped_check_that_fails_still_rolls_back() {
+    let d = multi_repo("pipefail");
+    let before = fs::read_to_string(d.join("lib.c")).unwrap();
+    fs::write(d.join("plan.txt"), "body add\n<<<\n{\n    return a + b;\n}\n>>>\n").unwrap();
+    let out = run(&d, &["edit", "--plan", "plan.txt", "--check", "false | tail -1"]);
+    assert_eq!(out.status.code(), Some(1), "a failing pipeline is a failing check");
+    assert_eq!(before, fs::read_to_string(d.join("lib.c")).unwrap(), "the edit must be rolled back");
 }
 
 #[test]

@@ -297,8 +297,7 @@ pub fn run_apply(pairs: &Files, sym: &str, opts: &Opts) -> i32 {
     }
 
     if let Some(cmd) = &opts.check {
-        let status = Command::new("sh").arg("-c").arg(cmd).status();
-        let good = matches!(status, Ok(s) if s.success());
+        let good = crate::edit::run_check(cmd);
         if !good {
             // roll back — the edit did not pass the check, so it never lands.
             let _ = std::fs::write(&loc.path, &orig);
