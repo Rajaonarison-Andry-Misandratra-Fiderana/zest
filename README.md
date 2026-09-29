@@ -346,6 +346,13 @@ in place.
 So whichever assistant opens the repo — Claude, Cursor, Copilot, Gemini, Cline,
 Windsurf — its own instruction file tells it to use zest first.
 
+Or skip the shell entirely: `zest mcp` serves zest as an MCP tool over stdio, one
+tool taking the same argument vector as the CLI, exit code included.
+
+```sh
+claude mcp add zest -- zest mcp
+```
+
 If you'd rather paste the rule yourself:
 
 > zest is the code substrate. For any structural question — callers, callees,

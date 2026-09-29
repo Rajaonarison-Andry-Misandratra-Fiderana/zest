@@ -10,7 +10,7 @@ zest \- deterministic code substrate for AI agents (grove \(bu magnus \(bu pith 
 .RI [ args ...]
 .br
 .B zest
-.RB { guide | install | completions | man }
+.RB { guide | install | completions | man | mcp }
 .SH DESCRIPTION
 .B zest
 is one command over five small, deterministic, indexless CLIs that compose into a
@@ -115,6 +115,11 @@ Print a shell completion script for the given shell.
 .TP
 .B zest man
 Show this manual page.
+.TP
+.B zest mcp
+Serve zest as an MCP tool over stdio (newline\-delimited JSON\-RPC): one tool, \fBzest\fR,
+taking the CLI argument vector, output and exit code returned. Register it with e.g.
+\fBclaude mcp add zest \-\- zest mcp\fR.
 .SH SCOPE
 .B zest
 owns \fIstructure\fR in the languages above \(em reachability, wiring, callers, mutation

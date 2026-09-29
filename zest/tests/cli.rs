@@ -318,3 +318,43 @@ fn a_closed_pipe_is_not_a_crash() {
         assert!(!err.contains("Broken pipe"), "`{}` complained about the pipe: {}", cmd, err);
     }
 }
+
+/// `zest mcp` speaks JSON-RPC on stdio: it initialises, lists its one tool, and a
+/// `tools/call` runs the same command line the CLI would — exit code included, and a
+/// "no match" (exit 1) is an answer, not a tool error.
+#[test]
+fn mcp_serves_the_cli_as_one_tool() {
+    use std::io::{BufRead, BufReader, Write};
+    let d = workdir("mcp");
+    let mut child = Command::new(bin())
+        .current_dir(&d)
+        .arg("mcp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |msg: &str| -> String {
+        writeln!(stdin, "{}", msg).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        line
+    };
+    let init = ask(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#);
+    assert!(init.contains(r#""name":"zest""#) && init.contains(r#""tools""#), "{}", init);
+    // A notification gets no reply, so the next line read belongs to tools/list.
+    let list = ask(concat!(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n", r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
+    assert!(list.contains(r#""id":2"#) && list.contains(r#""inputSchema""#), "{}", list);
+
+    let hit = ask(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zest","arguments":{"args":["pith","callers","helper"]}}}"#);
+    assert!(hit.contains("m.c:2") && hit.contains("[exit 0]") && hit.contains(r#""isError":false"#), "{}", hit);
+    let miss = ask(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zest","arguments":{"args":["pith","callers","nothing_here"]}}}"#);
+    assert!(miss.contains("[exit 1]") && miss.contains(r#""isError":false"#), "{}", miss);
+    let bad = ask(r#"{"jsonrpc":"2.0","id":5,"method":"nope"}"#);
+    assert!(bad.contains("-32601"), "{}", bad);
+    drop(ask);
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}

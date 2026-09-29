@@ -19,6 +19,7 @@
 //! `rind`/`peel`/`grove`/`guide`), it's taken as a symbol and routed to magnus — so `zest ws_collapse`
 //! is the FIRST LOOK, the shortest possible thing to type.
 
+mod mcp;
 mod meta;
 
 use std::process::exit;
@@ -54,6 +55,8 @@ TOOLS
                               the instruction file of each agent this repo uses at it
     completions <shell>       print a completion script (bash · zsh · fish)
     man                       show the manual page
+    mcp                       serve zest as an MCP tool over stdio (JSON-RPC) — e.g.
+                              `claude mcp add zest -- zest mcp`
 
 OPTIONS
     -h, --help, version       this text / the zest version
@@ -106,6 +109,7 @@ fn main() {
         "install" => meta::install(rest),
         "completions" | "completion" => meta::completions(rest.first().map(|s| s.as_str())),
         "man" => meta::man(),
+        "mcp" => mcp::serve(),
         // A path is not a symbol, and an agent that has one has it in one of two shapes:
         // `file:line` (a compiler error, a panic frame, a diff hunk) or a bare file. Both
         // route to the pith verb that answers them, so neither has to be typed out.

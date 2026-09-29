@@ -16,3 +16,4 @@ pith = { path = "../pith" }
 rind = { path = "../rind" }
 peel = { path = "../peel" }
 grove = { path = "../grove" }
+serde_json = "1"

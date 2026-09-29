@@ -458,7 +458,7 @@ const BASH: &str = r#"# zest bash completion.  Source this file, or: eval "$(zes
 _zest() {
     local cur prev
     cur="${COMP_WORDS[COMP_CWORD]}"
-    local tools="grove magnus pith rind peel guide install completions man --help --version"
+    local tools="grove magnus pith rind peel guide install completions man mcp --help --version"
     local pith_cmds="at outline read files ctx brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big changed tests verify apply edit history cochange dead reachable"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$tools" -- "$cur") )
@@ -479,7 +479,7 @@ const ZSH: &str = r#"#compdef zest
 # zest zsh completion.  Put in a dir on $fpath as _zest, or: eval "$(zest completions zsh)"
 _zest() {
     local -a tools pith_cmds
-    tools=(grove magnus pith rind peel guide install completions man)
+    tools=(grove magnus pith rind peel guide install completions man mcp)
     pith_cmds=(at outline read files ctx brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big changed tests verify apply edit history cochange dead reachable)
     if (( CURRENT == 2 )); then
         _describe -t tools 'zest tool or symbol' tools
@@ -499,7 +499,7 @@ _zest "$@"
 const FISH: &str = r#"# zest fish completion.  Save as ~/.config/fish/completions/zest.fish, or:
 #   zest completions fish | source
 complete -c zest -f
-complete -c zest -n '__fish_use_subcommand' -a 'grove magnus pith rind peel guide install completions man' -d 'zest tool'
+complete -c zest -n '__fish_use_subcommand' -a 'grove magnus pith rind peel guide install completions man mcp' -d 'zest tool'
 complete -c zest -n '__fish_seen_subcommand_from pith' -a 'at outline read files ctx brief show defs sig refs reads callers calls callees writes members bundle dispatch path impact grep symbols expand trace big changed tests verify apply edit history cochange dead reachable' -d 'pith command'
 complete -c zest -n '__fish_seen_subcommand_from rind' -a 'why' -d 'runtime state'
 complete -c zest -n '__fish_seen_subcommand_from peel' -a 'suspects when blame regress' -d 'regression finder'
