@@ -113,7 +113,7 @@ fn help_and_completions_list_every_tool() {
 #[test]
 fn install_creates_the_brief_and_wires_an_instruction_file() {
     let d = workdir("install");
-    let out = run(&d, &["install"]);
+    let out = install_in(&d, &[]);
     assert!(out.status.success(), "install exited {:?}: {}", out.status, String::from_utf8_lossy(&out.stderr));
 
     let brief = fs::read_to_string(d.join("zest.md")).expect("zest.md was not written");
@@ -123,9 +123,64 @@ fn install_creates_the_brief_and_wires_an_instruction_file() {
     }
     assert!(brief.contains("MANDATORY"), "the brief lost its imperative framing");
 
-    // With no instruction file present, AGENTS.md is the cross-tool default.
+    // Nothing says which agent is used, so AGENTS.md — the file most of them read.
     let agents = fs::read_to_string(d.join("AGENTS.md")).expect("AGENTS.md was not created");
     assert!(agents.contains("<!-- zest:start -->") && agents.contains("<!-- zest:end -->"), "pointer block not fenced");
+    assert!(agents.contains("[zest.md](zest.md)"), "the pointer does not point at zest.md:\n{}", agents);
+    for other in ["CLAUDE.md", "GEMINI.md"] {
+        assert!(!d.join(other).exists(), "{} was created for an agent nobody uses", other);
+    }
+}
+
+/// `install` looks at `$HOME` to see which agents this machine runs, so every install
+/// test gets an empty one of its own — the developer's real `~/.claude` must not decide
+/// what a test sees.
+fn install_in(dir: &PathBuf, args: &[&str]) -> Output {
+    let home = dir.join(".home");
+    fs::create_dir_all(&home).unwrap();
+    Command::new(bin()).current_dir(dir).env("HOME", &home).arg("install").args(args).output().unwrap()
+}
+
+fn git(dir: &PathBuf, args: &[&str]) -> Output {
+    Command::new("git").current_dir(dir).args(args).output().unwrap()
+}
+
+fn git_init(dir: &PathBuf) {
+    for a in [&["init", "-q"][..], &["config", "user.email", "t@t"], &["config", "user.name", "t"]] {
+        git(dir, a);
+    }
+}
+
+/// The project's own config dirs say which agents it uses: a `.claude/` means Claude
+/// Code, which reads CLAUDE.md and not AGENTS.md.
+#[test]
+fn install_wires_the_agent_the_project_uses() {
+    let d = workdir("install_detect_project");
+    fs::create_dir_all(d.join(".claude")).unwrap();
+    assert!(install_in(&d, &[]).status.success());
+    assert!(fs::read_to_string(d.join("CLAUDE.md")).unwrap().contains("<!-- zest:start -->"));
+    assert!(!d.join("AGENTS.md").exists(), "AGENTS.md was created although the project only uses Claude");
+}
+
+/// No sign in the project → the agents this machine has run decide.
+#[test]
+fn install_falls_back_to_the_agents_this_machine_runs() {
+    let d = workdir("install_detect_home");
+    fs::create_dir_all(d.join(".home/.gemini")).unwrap();
+    assert!(install_in(&d, &[]).status.success());
+    assert!(fs::read_to_string(d.join("GEMINI.md")).unwrap().contains("<!-- zest:start -->"));
+    assert!(!d.join("AGENTS.md").exists());
+}
+
+/// `--for` overrides detection; an agent it does not know is a usage error, not a guess.
+#[test]
+fn install_for_names_the_agents_outright() {
+    let d = workdir("install_for");
+    fs::create_dir_all(d.join(".claude")).unwrap();
+    assert!(install_in(&d, &["--for", "codex"]).status.success());
+    assert!(d.join("AGENTS.md").exists() && !d.join("CLAUDE.md").exists());
+    assert_eq!(install_in(&d, &["--for", "nonsense"]).status.code(), Some(2));
+    assert_eq!(install_in(&d, &["--for"]).status.code(), Some(2));
 }
 
 /// The brief only changes behaviour if it draws BOTH halves of the line: what zest owns,
@@ -133,7 +188,7 @@ fn install_creates_the_brief_and_wires_an_instruction_file() {
 #[test]
 fn the_brief_states_the_whole_boundary() {
     let d = workdir("install_boundary");
-    assert!(run(&d, &["install"]).status.success());
+    assert!(install_in(&d, &[]).status.success());
     let brief = fs::read_to_string(d.join("zest.md")).unwrap();
 
     // Every grove verb, or a whole tool's surface is invisible to the reader.
@@ -151,7 +206,7 @@ fn install_updates_every_existing_instruction_file_in_place() {
     fs::write(d.join("CLAUDE.md"), "# My rules\n\nKeep this line.\n").unwrap();
     fs::write(d.join(".github/copilot-instructions.md"), "# Copilot\n").unwrap();
 
-    assert!(run(&d, &["install"]).status.success());
+    assert!(install_in(&d, &[]).status.success());
     let claude = fs::read_to_string(d.join("CLAUDE.md")).unwrap();
     assert!(claude.contains("Keep this line."), "install destroyed existing instructions");
     assert!(claude.contains("<!-- zest:start -->"), "CLAUDE.md was not wired");
@@ -165,40 +220,49 @@ fn install_updates_every_existing_instruction_file_in_place() {
 #[test]
 fn install_is_idempotent() {
     let d = workdir("install_idem");
+    git_init(&d);
     fs::write(d.join("CLAUDE.md"), "# Rules\n").unwrap();
-    assert!(run(&d, &["install"]).status.success());
+    assert!(install_in(&d, &[]).status.success());
     let once = fs::read_to_string(d.join("CLAUDE.md")).unwrap();
-    assert!(run(&d, &["install"]).status.success());
+    let excl_once = fs::read_to_string(d.join(".git/info/exclude")).unwrap();
+    assert!(install_in(&d, &[]).status.success());
     let twice = fs::read_to_string(d.join("CLAUDE.md")).unwrap();
 
     assert_eq!(once, twice, "a second install changed the file");
     assert_eq!(twice.matches("<!-- zest:start -->").count(), 1, "the pointer block was duplicated");
+    assert_eq!(excl_once, fs::read_to_string(d.join(".git/info/exclude")).unwrap(), "the exclude rule was stacked");
 }
 
 /// The generated brief is disposable, so it is git-ignored — but a file the project
 /// deliberately tracks (CLAUDE.md usually is) must never be.
 #[test]
-fn install_git_ignores_only_what_it_generates() {
+fn install_never_lets_the_brief_be_pushed() {
     let d = workdir("install_ignore");
-    for a in [&["init", "-q"][..], &["config", "user.email", "t@t"], &["config", "user.name", "t"]] {
-        Command::new("git").current_dir(&d).args(a).output().unwrap();
-    }
+    git_init(&d);
     fs::write(d.join("CLAUDE.md"), "# Rules\n").unwrap();
-    Command::new("git").current_dir(&d).args(["add", "CLAUDE.md"]).output().unwrap();
-    Command::new("git").current_dir(&d).args(["commit", "-qm", "i"]).output().unwrap();
-    // Already ignored, written the anchored way — the same rule, and must not be re-added.
-    fs::write(d.join(".gitignore"), "/zest.md\n").unwrap();
+    git(&d, &["add", "CLAUDE.md"]);
+    git(&d, &["commit", "-qm", "i"]);
 
-    assert!(run(&d, &["install"]).status.success());
-    let ignore = fs::read_to_string(d.join(".gitignore")).unwrap_or_default();
-    assert!(ignore.contains("zest.md"), ".gitignore did not pick up the generated brief:\n{}", ignore);
-    assert_eq!(
-        ignore.lines().filter(|l| l.trim().trim_start_matches('/') == "zest.md").count(),
-        1,
-        "an anchored rule was duplicated:\n{}",
-        ignore
-    );
-    assert!(!ignore.contains("CLAUDE.md"), "a tracked instruction file was git-ignored:\n{}", ignore);
+    assert!(install_in(&d, &[]).status.success());
+    let exclude = fs::read_to_string(d.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|l| l == "/zest.md"), "zest.md not excluded:\n{}", exclude);
+    // The rule lives in .git/, so there is nothing to commit for it either.
+    assert!(!d.join(".gitignore").exists(), "install wrote a .gitignore that would be pushed");
+    let status = String::from_utf8_lossy(&git(&d, &["status", "--porcelain"]).stdout).to_string();
+    assert!(!status.contains("zest.md"), "zest.md shows up as committable:\n{}", status);
+    assert!(status.contains("CLAUDE.md"), "the pointer in the tracked CLAUDE.md should be a normal change:\n{}", status);
+}
+
+/// Run from a subdirectory, the brief still lands at the repo root, next to the
+/// instruction files that link to it.
+#[test]
+fn install_writes_at_the_repo_root() {
+    let d = workdir("install_root");
+    git_init(&d);
+    fs::create_dir_all(d.join("src/deep")).unwrap();
+    assert!(install_in(&d.join("src/deep"), &[]).status.success());
+    assert!(d.join("zest.md").exists() && d.join("AGENTS.md").exists());
+    assert!(!d.join("src/deep/zest.md").exists());
 }
 
 /// A path is not a symbol. `zest <file>:<line>` and `zest <file>` must reach the read

@@ -102,9 +102,13 @@ refuses to bisect a dirty tree (exit 2).
 .B zest guide
 Print the copy\-paste agent brief (baked into the binary).
 .TP
-.B zest install
-Drop an AI\-optimized \fBzest.md\fR into the current project and wire it into the
-project's agent\-instruction file (CLAUDE.md / AGENTS.md) so any agent uses zest.
+.B zest install \fR[\fB\-\-for\fR \fIagent\fR,…]
+Write an AI\-optimized \fBzest.md\fR at the repo root, excluded through
+\fB.git/info/exclude\fR so it is never pushed, and add a short pointer to it in the
+instruction file of every agent the project uses: detected from the project's own
+files (\fB.claude/\fR, \fBAGENTS.md\fR, \fB.cursor/\fR, …), else from the agents this
+machine has run (\fB~/.claude\fR, \fB~/.gemini\fR, …), else \fBAGENTS.md\fR.
+\fB\-\-for\fR names them outright: claude, gemini, codex, cursor, copilot, windsurf, cline.
 .TP
 .B zest completions \fIbash\fR|\fIzsh\fR|\fIfish\fR
 Print a shell completion script for the given shell.

@@ -328,12 +328,17 @@ wires that in:
 cd your-project && zest install
 ```
 
-It's idempotent, and it does two things. It drops a `zest.md` brief into the
-project — an imperative "about to grep? do this instead" table. And it wires a
-pointer block into every agent-instruction file it can find: `CLAUDE.md`,
-`AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.clinerules`, `.windsurfrules`, and
-`copilot-instructions.md` under `.github/`, creating `AGENTS.md` if none exist.
-Re-run it whenever you want the text refreshed in place.
+It's idempotent, and it does two things. It writes a `zest.md` brief at the repo
+root — an imperative "about to grep? do this instead" table — and keeps it out of
+every commit through `.git/info/exclude`, so it never gets pushed and the ignore
+rule is not a change to commit either. Then it adds a short pointer to `zest.md` in
+the instruction file of each agent the project actually uses, detected in order:
+the project's own files (`.claude/` → `CLAUDE.md`, `.gemini/` → `GEMINI.md`,
+`AGENTS.md`, `.cursor/`, `.codex/`, `copilot-instructions.md` under `.github/`,
+`.windsurfrules`, `.clinerules`), else the agents this machine has run
+(`~/.claude`, `~/.gemini`, `~/.codex`, …), else `AGENTS.md`. `zest install --for
+claude,codex` names them outright. Re-run it whenever you want the text refreshed
+in place.
 
 So whichever assistant opens the repo — Claude, Cursor, Copilot, Gemini, Cline,
 Windsurf — its own instruction file tells it to use zest first.

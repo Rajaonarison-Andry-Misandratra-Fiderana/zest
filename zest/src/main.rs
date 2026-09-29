@@ -50,8 +50,8 @@ TOOLS
     peel   <cmd> <symbol>     WHEN did it break — regression finder over git, read at
                               the symbol level: when · blame · suspects · regress
     guide                     print the copy-paste agent brief (how to drive zest)
-    install                   drop zest.md into this project + wire it into CLAUDE.md /
-                              AGENTS.md, so any agent here uses zest first
+    install [--for a,b]       write zest.md (local, git-excluded, never pushed) and point
+                              the instruction file of each agent this repo uses at it
     completions <shell>       print a completion script (bash · zsh · fish)
     man                       show the manual page
 
@@ -103,7 +103,7 @@ fn main() {
         "rind" => rind::cli::run(rest),
         "peel" => peel::cli::run(rest),
         "grove" => grove::cli::run(rest),
-        "install" => meta::install(),
+        "install" => meta::install(rest),
         "completions" | "completion" => meta::completions(rest.first().map(|s| s.as_str())),
         "man" => meta::man(),
         // A path is not a symbol, and an agent that has one has it in one of two shapes:
