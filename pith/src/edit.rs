@@ -77,18 +77,20 @@ impl Splice {
 /// Pull `--path P` and `--expect <text…>` out of a header line's words, leaving the
 /// positional ones. `--expect` takes the REST of the line, because the text it anchors
 /// on is source and source has spaces in it.
-fn take_scope(words: Vec<&str>) -> (Vec<String>, Option<String>, Option<String>) {
+fn take_scope(line: &str) -> (Vec<String>, Option<String>, Option<String>) {
+    // The anchor is cut from the RAW line, not rebuilt from split words: source has
+    // runs of spaces (aligned tables, indentation) that a split/join would collapse, and
+    // then the anchor could never match the line it was copied from.
+    let (head, expect) = match line.find("--expect") {
+        Some(i) if i == 0 || line[..i].ends_with(char::is_whitespace) => (&line[..i], Some(unquote(&line[i + "--expect".len()..]))),
+        _ => (line, None),
+    };
     let mut pos = Vec::new();
     let mut scope = None;
-    let mut expect = None;
-    let mut it = words.into_iter();
+    let mut it = head.split_whitespace();
     while let Some(w) = it.next() {
         match w {
             "--path" => scope = it.next().map(|s| s.to_string()),
-            "--expect" => {
-                let rest: Vec<&str> = it.by_ref().collect();
-                expect = Some(unquote(&rest.join(" ")));
-            }
             _ => pos.push(w.to_string()),
         }
     }
@@ -103,7 +105,19 @@ fn unquote(s: &str) -> String {
     let t = s.trim();
     for q in ['"', '\'', '`'] {
         if t.len() >= 2 && t.starts_with(q) && t.ends_with(q) {
-            return t[1..t.len() - 1].to_string();
+            // Inside the quotes, `\q` and `\\` are the shell habit for a literal quote or
+            // backslash — without this an anchor holding a quote could never match.
+            let inner = &t[1..t.len() - 1];
+            let mut out = String::with_capacity(inner.len());
+            let mut chars = inner.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '\\' && matches!(chars.peek(), Some(&n) if n == q || n == '\\') {
+                    out.push(chars.next().unwrap());
+                } else {
+                    out.push(c);
+                }
+            }
+            return out;
         }
     }
     t.to_string()
@@ -148,7 +162,7 @@ fn parse_plan(src: &str) -> Result<Vec<Op>, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (pos, scope, expect) = take_scope(line.split_whitespace().collect());
+        let (pos, scope, expect) = take_scope(line);
         let op = pos.first().map(|s| s.as_str()).unwrap_or("");
         let need = |k: usize| -> Result<(), String> {
             if pos.len() == k {
@@ -816,5 +830,18 @@ mod tests {
         assert_eq!(splice_file(orig, vec![&s1, &s2], "f").unwrap(), "X BBBB YYYYYY\n");
         let bad = Splice::at("f", 2, 12, "Z".into(), "three".into());
         assert!(splice_file(orig, vec![&s1, &bad], "f").is_err(), "overlap must be refused");
+    }
+
+    /// An `--expect` anchor is copied from a real line, so it must survive exactly:
+    /// runs of spaces kept, `\"` read as a quote, and `--path` still parsed before it.
+    #[test]
+    fn expect_anchor_is_taken_verbatim() {
+        let (pos, scope, exp) = take_scope(r#"lines a.rs:3-3 --path src --expect "x  =  \"y\"  // c""#);
+        assert_eq!(pos, vec!["lines", "a.rs:3-3"]);
+        assert_eq!(scope.as_deref(), Some("src"));
+        assert_eq!(exp.as_deref(), Some(r#"x  =  "y"  // c"#));
+        let (_, _, bare) = take_scope("lines a.rs:1-1 --expect install    drop");
+        assert_eq!(bare.as_deref(), Some("install    drop"));
+        assert_eq!(take_scope("rename a b").2, None);
     }
 }
