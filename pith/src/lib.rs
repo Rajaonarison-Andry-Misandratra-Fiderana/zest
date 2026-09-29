@@ -9,6 +9,7 @@ pub mod model;
 pub mod output;
 pub mod query;
 pub mod read;
+pub mod resolve;
 pub mod review;
 pub mod verbs;
 pub mod walk;

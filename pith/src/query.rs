@@ -49,7 +49,7 @@ thread_local! {
     static PARSERS: RefCell<HashMap<Lang, Parser>> = RefCell::new(HashMap::new());
 }
 
-fn parse_with(lang: Lang, src: &str) -> Option<Tree> {
+pub(crate) fn parse_with(lang: Lang, src: &str) -> Option<Tree> {
     PARSERS.with(|m| {
         let mut m = m.borrow_mut();
         let p = m.entry(lang).or_insert_with(|| {
@@ -1202,6 +1202,10 @@ pub struct Graph {
     /// per defining file. This map is what turns a name the caller typed into the node
     /// or nodes it can mean.
     by_name: HashMap<String, Vec<String>>,
+    /// (caller key, callee key) of every call to a HOMONYM that its call site settled —
+    /// a qualifier, an import or an include named exactly one definition. Proximity
+    /// alone is a guess; these are not, so repo-scale views can count them.
+    hinted: HashSet<(String, String)>,
 }
 
 /// Node key for a symbol defined in `path`. A homonym is only distinguishable by WHERE
@@ -1315,53 +1319,75 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
     // with it `impact` reported 276 functions reaching a symbol three of them could see.
     // A name defined once still keys itself (no cost, no change); only a homonym is
     // qualified by its defining file.
-    let mut sites: HashMap<String, Vec<(String, usize)>> = HashMap::new();
-    for (label, _h, (defs, _, _, _, _)) in &partials {
-        for (name, line) in defs {
+    let mut sites: HashMap<String, Vec<(String, usize, String)>> = HashMap::new();
+    for (label, _h, e) in &partials {
+        for (name, line, container) in &e.defs {
             let v = sites.entry(name.clone()).or_default();
-            if !v.iter().any(|(p, _)| p == label) {
-                v.push((label.clone(), *line));
+            if !v.iter().any(|(p, _, _)| p == label) {
+                v.push((label.clone(), *line, container.clone()));
             }
         }
     }
     let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
     let mut key_site: HashMap<String, (String, usize)> = HashMap::new();
+    let mut key_container: HashMap<String, String> = HashMap::new();
     for (name, mut v) in sites {
         v.sort();
         if v.len() == 1 {
-            key_site.insert(name.clone(), v[0].clone());
+            let (p, l, c) = v.pop().unwrap();
+            key_site.insert(name.clone(), (p, l));
+            key_container.insert(name.clone(), c);
             by_name.insert(name.clone(), vec![name]);
         } else {
-            let keys: Vec<String> = v.iter().map(|(p, _)| qualify(&name, p)).collect();
-            for (k, site) in keys.iter().zip(v.into_iter()) {
-                key_site.insert(k.clone(), site);
+            let keys: Vec<String> = v.iter().map(|(p, _, _)| qualify(&name, p)).collect();
+            for (k, (p, l, c)) in keys.iter().zip(v.into_iter()) {
+                key_site.insert(k.clone(), (p, l));
+                key_container.insert(k.clone(), c);
             }
             by_name.insert(name, keys);
         }
     }
 
-    // The key `name` resolves to when it is USED in `from`: its own file if it is defined
-    // there, else the nearest definition by shared path prefix. Genuine ties keep every
-    // candidate — pith would rather report two possible callees than invent one.
-    let pick = |name: &str, from: &str| -> Vec<String> {
+    // The key(s) `name` resolves to when it is CALLED from `from`. In order, each step
+    // only narrowing: what the call site says (`pith::cli::run`, `Graph::new`, the
+    // import that brought the name in) · the file's weak hints (`#include "graph.h"`) ·
+    // same language family · nearest definition by shared path prefix. Genuine ties keep
+    // every candidate — pith would rather report two possible callees than invent one.
+    let pick = |name: &str, from: &str, hints: &[String], weak: &[String]| -> (Vec<String>, bool) {
         let keys = match by_name.get(name) {
             Some(k) => k,
             // Not defined in this project (a libc / stdlib / framework call): keep the
             // bare name, exactly as before, so external edges are still visible.
-            None => return vec![name.to_string()],
+            None => return (vec![name.to_string()], false),
         };
         if keys.len() == 1 {
-            return keys.clone();
+            return (keys.clone(), false);
         }
-        let best = keys
-            .iter()
-            .map(|k| key_site.get(k).map(|(p, _)| proximity(p, from)).unwrap_or(0))
-            .max()
-            .unwrap_or(0);
-        keys.iter()
-            .filter(|k| key_site.get(*k).map(|(p, _)| proximity(p, from)).unwrap_or(0) == best)
-            .cloned()
-            .collect()
+        let site = |k: &String| key_site.get(k).map(|(p, _)| p.as_str()).unwrap_or("");
+        let mut cands: Vec<&String> = keys.iter().collect();
+        let mut hinted = false;
+        for tier in [hints, weak] {
+            let s = |k: &String| crate::resolve::score(tier, site(k), key_container.get(k).map(|c| c.as_str()).unwrap_or(""));
+            let best = cands.iter().map(|k| s(k)).max().unwrap_or(0);
+            if best > 0 {
+                cands.retain(|k| s(k) == best);
+                hinted = true;
+                break;
+            }
+        }
+        // Production code cannot call into a test file (`tests/cli.rs` is its own crate,
+        // a `_test.go` is not linked into the binary), so a test-file namesake is only a
+        // candidate for a caller that is itself a test.
+        if !is_test_context(from, "") && cands.iter().any(|k| !is_test_context(site(k), "")) {
+            cands.retain(|k| !is_test_context(site(k), ""));
+        }
+        let settled = hinted && cands.len() == 1;
+        let fam = crate::resolve::family(from);
+        if cands.iter().any(|k| crate::resolve::family(site(k)) == fam) {
+            cands.retain(|k| crate::resolve::family(site(k)) == fam);
+        }
+        let best = cands.iter().map(|k| proximity(site(k), from)).max().unwrap_or(0);
+        (cands.into_iter().filter(|k| proximity(site(k), from) == best).cloned().collect(), settled)
     };
     // A definition's own key is exact: it is the one defined in THIS file.
     let own = |name: &str, label: &str| -> String {
@@ -1376,26 +1402,30 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
     let mut g = Graph::default();
     let mut all_value_ids: HashSet<String> = HashSet::new();
     let mut all_exported: HashSet<String> = HashSet::new();
-    for (label, _h, (defs, edges, value_ids, exported, annotated)) in &partials {
-        for (name, line) in defs {
+    for (label, _h, e) in &partials {
+        for (name, line, _) in &e.defs {
             let k = own(name, label);
             g.defs.entry(k.clone()).or_insert((label.clone(), *line));
             // Two ways to be a test: the path says so, or the definition carries a test
             // annotation. A Rust `mod tests` lives inside an ordinary `src/` file, so
             // without the second one its tests read as unreachable production code.
-            if is_test_context(label, name) || annotated.contains(name) {
+            if is_test_context(label, name) || e.tests.contains(name) {
                 g.tests.insert(k);
             }
         }
-        for (caller, callee, line) in edges {
+        for (caller, callee, line, hints) in &e.edges {
             let ck = own(caller, label);
-            for tk in pick(callee, label) {
+            let (targets, settled) = pick(callee, label, hints, &e.weak);
+            for tk in targets {
+                if settled {
+                    g.hinted.insert((ck.clone(), tk.clone()));
+                }
                 g.edges.entry(ck.clone()).or_default().entry(tk.clone()).or_insert((label.clone(), *line));
                 g.redges.entry(tk).or_default().insert(ck.clone());
             }
         }
-        all_value_ids.extend(value_ids.iter().cloned());
-        all_exported.extend(exported.iter().cloned());
+        all_value_ids.extend(e.value_ids.iter().cloned());
+        all_exported.extend(e.exported.iter().cloned());
     }
     // A value-used identifier that names a defined function is a callback root; an
     // exported one is a public-API root. Both arrive as bare names (they are extracted
@@ -1421,7 +1451,8 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
 /// 5: five more languages parse · 6: test-annotated definitions stored
 /// 7: calls inside Rust macro token trees · 8: …and the parenthesised group is matched
 ///    correctly, so those calls are actually found
-pub const EXTRACTOR_VERSION: u32 = 8;
+/// 9: definition containers + per-call resolution hints (qualifier, imports) stored
+pub const EXTRACTOR_VERSION: u32 = 9;
 
 /// Parse one file and extract its (defs, edges) — the cacheable, path-independent unit.
 /// Calls are attributed to their enclosing function by byte-range containment (O(calls
@@ -1429,16 +1460,14 @@ pub const EXTRACTOR_VERSION: u32 = 8;
 fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&Query>, refs_q: Option<&Query>) -> crate::cache::Entry {
     let bytes = src.as_bytes();
     let lines: Vec<&str> = src.lines().collect();
-    let mut tests: Vec<String> = Vec::new();
-    let mut defs = Vec::new();
-    let mut edges = Vec::new();
-    let mut exported: Vec<String> = Vec::new();
+    let mut e = crate::cache::Entry::default();
     let mut value_ids: HashSet<String> = HashSet::new();
     let tree = match parse_with(lang, src) {
         Some(t) => t,
-        None => return (defs, edges, Vec::new(), Vec::new(), tests),
+        None => return e,
     };
     let root = tree.root_node();
+    let imports = crate::resolve::imports(root, bytes, lang);
     let mut funcs: Vec<(usize, usize, String)> = Vec::new();
     if let Some(dq) = defs_q {
         run_q(dq, root, bytes, |m, query| {
@@ -1449,13 +1478,13 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
             if let Some(decl) = cap(m, query, "decl") {
                 if let Some((_, name)) = base_ident(decl, bytes, lang) {
                     if is_exported(fn_node, lang, &name) {
-                        exported.push(name.clone());
+                        e.exported.push(name.clone());
                     }
                     let row = decl.start_position().row + 1;
                     if has_test_attr(&lines, fn_node.start_position().row + 1) {
-                        tests.push(name.clone());
+                        e.tests.push(name.clone());
                     }
-                    defs.push((name.clone(), row));
+                    e.defs.push((name.clone(), row, crate::resolve::container(fn_node, decl, bytes, lang)));
                     funcs.push((fn_node.start_byte(), fn_node.end_byte(), name));
                 }
             }
@@ -1467,17 +1496,22 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
                 Some(n) => n,
                 None => return,
             };
-            let callee = if lang.is_leaf(fnode.kind()) {
-                text(fnode, bytes).to_string()
+            let name_node = if lang.is_leaf(fnode.kind()) {
+                fnode
             } else if let Some(f) = lang.member_field(fnode) {
-                text(f, bytes).to_string()
+                f
             } else {
                 return;
             };
+            let callee = text(name_node, bytes).to_string();
             let call = cap(m, query, "call").unwrap_or(fnode);
             let co = call.start_byte();
+            // Everything the call site writes before the name — `pith::cli::`, `self.`,
+            // `new ` — is what says WHICH definition of a homonym it means.
+            let prefix = src.get(co..name_node.start_byte().max(co)).unwrap_or("");
+            let hints = crate::resolve::call_hints(prefix, &callee, &imports);
             if let Some((_, _, caller)) = funcs.iter().filter(|(s, e, _)| *s <= co && co < *e).max_by_key(|(s, _, _)| *s) {
-                edges.push((caller.clone(), callee, call.start_position().row + 1));
+                e.edges.push((caller.clone(), callee, call.start_position().row + 1, hints));
             }
         });
     }
@@ -1489,7 +1523,8 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
     if lang == Lang::Rust {
         for (callee, row, byte) in macro_calls(root, bytes) {
             if let Some((_, _, caller)) = funcs.iter().filter(|(s, e, _)| *s <= byte && byte < *e).max_by_key(|(s, _, _)| *s) {
-                edges.push((caller.clone(), callee, row));
+                let hints = crate::resolve::call_hints("", &callee, &imports);
+                e.edges.push((caller.clone(), callee, row, hints));
             }
         }
     }
@@ -1517,7 +1552,11 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
             value_ids.insert(text(n, bytes).to_string());
         });
     }
-    (defs, edges, value_ids.into_iter().collect(), exported, tests)
+    e.value_ids = value_ids.into_iter().collect();
+    let mut weak: Vec<String> = imports.weak.iter().map(|t| crate::resolve::norm(t)).filter(|t| !t.is_empty()).collect();
+    weak.dedup();
+    e.weak = weak;
+    e
 }
 
 /// Calls hiding inside Rust macro token trees, as (callee, line, byte offset).
@@ -1935,6 +1974,26 @@ impl Graph {
         v.sort_unstable();
         v.dedup();
         v
+    }
+
+    /// Every edge by node KEY — (caller, callee, call-site path, line, settled) — where
+    /// `settled` means the callee is a homonym its call site named exactly one of.
+    /// `name_of` turns a key back into the plain name, `def_of_key` into its definition.
+    pub fn edges_keyed(&self) -> Vec<(&str, &str, &str, usize, bool)> {
+        let mut v: Vec<(&str, &str, &str, usize, bool)> = self
+            .edges
+            .iter()
+            .flat_map(|(from, m)| {
+                m.iter().map(move |(to, (p, l))| (from.as_str(), to.as_str(), p.as_str(), *l, self.hinted.contains(&(from.clone(), to.clone()))))
+            })
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Where the node `key` is defined.
+    pub fn def_of_key(&self, key: &str) -> Option<&(String, usize)> {
+        self.defs.get(key)
     }
 }
 

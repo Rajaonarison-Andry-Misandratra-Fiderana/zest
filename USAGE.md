@@ -60,8 +60,9 @@ question.
 **Three things that make a zest answer wrong if you ignore them:**
 
 * **Homonyms are separate functions, and the graph keeps them apart** — it is keyed per
-  definition site, and each call resolves to the nearest definition by path, so `run` in
-  six crates is six symbols rather than one merged blast radius. What is left for you: a
+  definition site, and each call resolves by what its call site says — the module path
+  (`pith::cli::run`), the type (`Graph::new`), the import or `#include` that brought the
+  name in — then by the nearest definition by path, so `run` in six crates is six symbols rather than one merged blast radius. What is left for you: a
   query for a bare ambiguous name answers as the UNION of them, and says so
   (`'run' is defined 18 times … narrow with --path`). Take the hint.
   `zest pith defs <name>` lists the namesakes.
@@ -157,8 +158,9 @@ them) · `HEAVY` (longest definitions) · `CHURN` (most-changed files) · `RISK`
 widely reached AND **no covering test**) · `DEAD` · then `DECIDE` hints.
 
 `MODULES` may report edges it could not attribute, and says how many. That is not a bug:
-the call graph resolves by NAME, so when a callee is a homonym defined outside the
-caller's module, nothing but types could tell the two apart. The board states the gap
+a call to a homonym defined outside the caller's module counts only when its call site
+settled which one it means (a module path, a type, an import); a bare `x.run()` needs
+types to tell the candidates apart. The board states the gap
 instead of guessing — `zest pith defs <name>` shows the homonyms.
 
 **`doc`** gathers, it does not write. Full signature, the WHOLE existing doc block,

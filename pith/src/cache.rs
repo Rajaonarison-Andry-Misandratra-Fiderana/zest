@@ -21,13 +21,20 @@ use std::path::PathBuf;
 /// …and the definitions carrying a TEST annotation (`#[test]`, `@Test`, `[Fact]`), which
 /// the path-based `is_test_context` cannot see: a Rust `mod tests` lives inside an
 /// ordinary `src/` file, so its tests read as unreachable production code.
-pub type Entry = (
-    Vec<(String, usize)>,
-    Vec<(String, String, usize)>,
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-);
+#[derive(Clone, Default)]
+pub struct Entry {
+    /// (name, line, container — the type/module it is defined in, "" at top level)
+    pub defs: Vec<(String, usize, String)>,
+    /// (caller, callee, line, hints — what the call site says about which definition it
+    /// means, see `resolve`)
+    pub edges: Vec<(String, String, usize, Vec<String>)>,
+    pub value_ids: Vec<String>,
+    pub exported: Vec<String>,
+    pub tests: Vec<String>,
+    /// File-wide weak hints (`#include "x.h"`, glob imports), used only when a call's own
+    /// hints decide nothing.
+    pub weak: Vec<String>,
+}
 
 /// Deterministic content hash (std DefaultHasher is fixed-seed → stable across runs).
 pub fn content_hash(src: &str) -> u64 {
@@ -62,59 +69,49 @@ pub fn load() -> HashMap<u64, Entry> {
         Ok(d) => d,
         Err(_) => return m,
     };
+    // A list field is written as `-` when empty, so a line always has the same arity.
+    let list = |s: Option<&str>| -> Vec<String> {
+        match s {
+            None | Some("-") | Some("") => Vec::new(),
+            Some(s) => s.split(',').map(str::to_string).collect(),
+        }
+    };
     let mut cur: Option<(u64, Entry)> = None;
     for line in data.lines() {
         let mut it = line.split(' ');
-        match it.next() {
-            Some("H") => {
-                if let Some((h, e)) = cur.take() {
-                    m.insert(h, e);
-                }
-                cur = it.next().and_then(|s| u64::from_str_radix(s, 16).ok()).map(|hs| (hs, (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())));
+        let tag = it.next();
+        if tag == Some("H") {
+            if let Some((h, e)) = cur.take() {
+                m.insert(h, e);
             }
+            cur = it.next().and_then(|s| u64::from_str_radix(s, 16).ok()).map(|hs| (hs, Entry::default()));
+            continue;
+        }
+        let e = match cur.as_mut() {
+            Some((_, e)) => e,
+            None => continue,
+        };
+        let a = it.next().unwrap_or("");
+        if a.is_empty() {
+            continue;
+        }
+        match tag {
             Some("D") => {
-                if let Some((_, e)) = cur.as_mut() {
-                    let name = it.next().unwrap_or("");
-                    let ln = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                    if !name.is_empty() {
-                        e.0.push((name.to_string(), ln));
-                    }
-                }
+                let ln = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let c = it.next().filter(|s| *s != "-").unwrap_or("");
+                e.defs.push((a.to_string(), ln, c.to_string()));
             }
             Some("E") => {
-                if let Some((_, e)) = cur.as_mut() {
-                    let caller = it.next().unwrap_or("");
-                    let callee = it.next().unwrap_or("");
-                    let ln = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                    if !caller.is_empty() && !callee.is_empty() {
-                        e.1.push((caller.to_string(), callee.to_string(), ln));
-                    }
+                let callee = it.next().unwrap_or("");
+                let ln = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                if !callee.is_empty() {
+                    e.edges.push((a.to_string(), callee.to_string(), ln, list(it.next())));
                 }
             }
-            Some("V") => {
-                if let Some((_, e)) = cur.as_mut() {
-                    let id = it.next().unwrap_or("");
-                    if !id.is_empty() {
-                        e.2.push(id.to_string());
-                    }
-                }
-            }
-            Some("X") => {
-                if let Some((_, e)) = cur.as_mut() {
-                    let name = it.next().unwrap_or("");
-                    if !name.is_empty() {
-                        e.3.push(name.to_string());
-                    }
-                }
-            }
-            Some("T") => {
-                if let Some((_, e)) = cur.as_mut() {
-                    let name = it.next().unwrap_or("");
-                    if !name.is_empty() {
-                        e.4.push(name.to_string());
-                    }
-                }
-            }
+            Some("V") => e.value_ids.push(a.to_string()),
+            Some("X") => e.exported.push(a.to_string()),
+            Some("T") => e.tests.push(a.to_string()),
+            Some("W") => e.weak = list(Some(a)),
             _ => {}
         }
     }
@@ -131,23 +128,27 @@ pub fn save(entries: &HashMap<u64, Entry>) {
         Some(p) => p,
         None => return,
     };
+    let list = |v: &[String]| if v.is_empty() { "-".to_string() } else { v.join(",") };
     let mut out = String::new();
-    for (h, (defs, edges, value_ids, exported, tests)) in entries {
+    for (h, e) in entries {
         out.push_str(&format!("H {:016x}\n", h));
-        for (n, l) in defs {
-            out.push_str(&format!("D {} {}\n", n, l));
+        for (n, l, c) in &e.defs {
+            out.push_str(&format!("D {} {} {}\n", n, l, if c.is_empty() { "-" } else { c }));
         }
-        for (a, b, l) in edges {
-            out.push_str(&format!("E {} {} {}\n", a, b, l));
+        for (a, b, l, hints) in &e.edges {
+            out.push_str(&format!("E {} {} {} {}\n", a, b, l, list(hints)));
         }
-        for id in value_ids {
+        for id in &e.value_ids {
             out.push_str(&format!("V {}\n", id));
         }
-        for name in exported {
+        for name in &e.exported {
             out.push_str(&format!("X {}\n", name));
         }
-        for name in tests {
+        for name in &e.tests {
             out.push_str(&format!("T {}\n", name));
+        }
+        if !e.weak.is_empty() {
+            out.push_str(&format!("W {}\n", list(&e.weak)));
         }
     }
     let tmp = p.with_extension("tmp");

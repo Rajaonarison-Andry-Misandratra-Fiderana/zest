@@ -233,11 +233,25 @@ fn module_edges(g: &Graph, at: &Attribution, defs: &[query::DefSize]) -> (Vec<Mo
     }
 
     let mut w: HashMap<(String, String), usize> = HashMap::new();
-    let mut hidden = 0usize;
-    for (_, to, path, _) in g.edges_all() {
+    // One unsettled call has an edge per candidate; the gap is counted in call sites.
+    let mut hidden_sites: HashSet<(&str, usize, &str)> = HashSet::new();
+    for (_, to_key, path, line, settled) in g.edges_keyed() {
         // The CALLER needs no name resolution at all: the edge carries the call site, and
         // the call site is in the caller's file. Only the callee has to be resolved.
         let from_mod = module_of(path);
+        let to = query::name_of(to_key);
+        // The call site itself named which homonym it means (`pith::cli::run`, an
+        // import, an include): that is resolution, not a guess — use the definition the
+        // graph settled on, even when the caller's own module has a namesake.
+        if settled {
+            if let Some((def_path, _)) = g.def_of_key(to_key) {
+                let to_mod = module_of(def_path);
+                if to_mod != from_mod {
+                    *w.entry((from_mod.to_string(), to_mod.to_string())).or_insert(0) += 1;
+                }
+                continue;
+            }
+        }
         let to_mods = match homes.get(to) {
             Some(m) => m,
             None => continue, // not defined here — a library call, not architecture
@@ -249,8 +263,9 @@ fn module_edges(g: &Graph, at: &Attribution, defs: &[query::DefSize]) -> (Vec<Mo
         }
         // Defined in several other modules and none of them is the caller's: nothing but
         // types could tell them apart. Counted, so the gap is stated rather than implied.
+        // An unsettled homonym has one edge per candidate; count the call site once.
         if to_mods.len() > 1 {
-            hidden += 1;
+            hidden_sites.insert((path, line, to));
             continue;
         }
         // `s.lines()` and a project-defined `lines` are the same node to a name-based
@@ -264,7 +279,7 @@ fn module_edges(g: &Graph, at: &Attribution, defs: &[query::DefSize]) -> (Vec<Mo
     }
     let mut v: Vec<ModuleEdge> = w.into_iter().map(|((from, to), weight)| ModuleEdge { from, to, weight }).collect();
     v.sort_by(|a, b| a.from.cmp(&b.from).then_with(|| b.weight.cmp(&a.weight)).then_with(|| a.to.cmp(&b.to)));
-    (v, hidden)
+    (v, hidden_sites.len())
 }
 
 /// Module-level dependency cycles, as `a → b → a` chains. A cycle between modules is

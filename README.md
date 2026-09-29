@@ -355,7 +355,7 @@ If you'd rather paste the rule yourself:
 > to work; `zest grove map` when you don't know the repo yet; and `zest grove
 > check <file.md>` before shipping documentation. Text that isn't code structure
 > — shell, YAML, prose, logs, finding files by name — stays with grep and find.
-> Resolution is by name, so scope common names with `--path`. Same question, one
+> A bare ambiguous name answers as the union, so scope common names with `--path`. Same question, one
 > tool, then act.
 
 ## Privacy

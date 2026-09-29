@@ -66,7 +66,8 @@ line are drawn below. Same question → one tool → act.
 ## Read this before you trust an answer
 
 - **Homonyms are separate functions, and pith keeps them apart.** The call graph is keyed
-  per definition SITE, and each call resolves to the nearest definition by path — so
+  per definition SITE, and each call resolves by what the call site says (module path,
+  type, import, `#include`), then the nearest definition by path — so
   `run` in six crates is six symbols, not one merged blast radius. What is still on you:
   a query for a bare ambiguous name answers as the UNION of them and says so
   (`'run' is defined 18 times … narrow with --path`). Take the hint — `--path <substr>`

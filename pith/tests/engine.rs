@@ -433,3 +433,52 @@ fn an_in_file_test_module_is_recognised_as_tests() {
         g.callees("it_works")
     );
 }
+
+/// What a call site says decides which homonym it means, before proximity guesses:
+/// a module path, an import, the type it is called on, an `#include`.
+#[test]
+fn a_call_site_names_its_homonym() {
+    use pith::lang::Lang;
+    use pith::query::build_graph;
+    let rs = |p: &str, s: &str| (p.to_string(), s.to_string(), Lang::Rust);
+    let files = vec![
+        rs("a/src/cli.rs", "pub fn run() {}\n"),
+        rs("b/src/cli.rs", "pub fn run() {}\n"),
+        // A test-file namesake is no candidate for production code.
+        rs("a/tests/cli.rs", "fn run() {}\n"),
+        rs("app/src/main.rs", "fn main() { a::cli::run(); }\n"),
+        rs("app/src/other.rs", "use b::cli::run;\nfn go() { run(); }\n"),
+        rs("x/src/one.rs", "struct Parser;\nimpl Parser { pub fn new() -> Self { Parser } }\n"),
+        rs("x/src/two.rs", "struct Graph;\nimpl Graph { pub fn new() -> Self { Graph } }\n"),
+        rs("x/src/main.rs", "fn build() { let p = Parser::new(); }\n"),
+        ("pkg/store.py".into(), "def save():\n    pass\n".into(), Lang::Py),
+        ("pkg/cache.py".into(), "def save():\n    pass\n".into(), Lang::Py),
+        ("app/main.py".into(), "from pkg.store import save\nimport pkg.cache as c\n\ndef first():\n    save()\n\ndef second():\n    c.save()\n".into(), Lang::Py),
+        ("lib/net.c".into(), "int send(int x) { return x; }\n".into(), Lang::C),
+        ("lib/disk.c".into(), "int send(int x) { return -x; }\n".into(), Lang::C),
+        ("app/main.c".into(), "#include \"net.h\"\nint main(void) { return send(1); }\n".into(), Lang::C),
+    ];
+    let g = build_graph(&files);
+    let site_of = |caller: &str, callee: &str| -> Vec<String> {
+        g.callees_keyed(caller)
+            .into_iter()
+            .filter(|(k, _, _)| pith::query::name_of(k) == callee)
+            .map(|(k, _, _)| g.def_site(&k).unwrap().0.clone())
+            .collect()
+    };
+    assert_eq!(site_of("main", "run"), vec!["a/src/cli.rs"], "module path a::cli::");
+    assert_eq!(site_of("go", "run"), vec!["b/src/cli.rs"], "use b::cli::run");
+    assert_eq!(site_of("build", "new"), vec!["x/src/one.rs"], "Parser::new → the impl Parser");
+    assert_eq!(site_of("first", "save"), vec!["pkg/store.py"], "from pkg.store import save");
+    assert_eq!(site_of("second", "save"), vec!["pkg/cache.py"], "import pkg.cache as c; c.save()");
+    let main_c: Vec<String> = g
+        .callees_keyed("main")
+        .into_iter()
+        .filter(|(k, p, _)| pith::query::name_of(k) == "send" && p == "app/main.c")
+        .map(|(k, _, _)| g.def_site(&k).unwrap().0.clone())
+        .collect();
+    assert_eq!(main_c, vec!["lib/net.c"], "#include \"net.h\"");
+
+    // Settled edges are marked, so repo-scale views can trust them.
+    assert!(g.edges_keyed().iter().any(|(_, to, p, _, settled)| *settled && *p == "app/src/main.rs" && to.contains("a/src/cli.rs")));
+}
