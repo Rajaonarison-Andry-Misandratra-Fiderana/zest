@@ -901,3 +901,46 @@ fn undocumented_api(_g: &query::Graph, all: &[query::SymbolDoc]) -> Vec<Finding>
     out.sort_by(|a, b| a.at.cmp(&b.at));
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every link on the line, nested parentheses kept, the title dropped, an anchor told
+    /// apart from a file — and a `(` that is not a link target left alone.
+    #[test]
+    fn links_reads_every_markdown_target() {
+        let got = links(r#"see [a](docs/a.md) and ![img](x/y.png "Title") then [s](#setup), [w](f(x).md)"#);
+        let targets: Vec<(&str, bool)> = got.iter().map(|(t, k)| (t.as_str(), matches!(k, LinkKind::Anchor))).collect();
+        assert_eq!(targets, vec![("docs/a.md", false), ("x/y.png", false), ("#setup", true), ("f(x).md", false)]);
+        assert!(links("call(f) and (g) are not links").is_empty());
+        assert!(links("[open](never/closed").is_empty(), "an unclosed target is not a link");
+        assert!(links("[empty]()").is_empty());
+    }
+
+    /// Only a path this repo can settle is judged: relative, with an extension (or a
+    /// trailing `/`), under a real top-level directory — and then only if it is missing.
+    /// Tests run with the crate directory as cwd, so `src/` is the anchor here.
+    #[test]
+    fn bad_repo_path_judges_only_what_the_repo_can_settle() {
+        assert!(bad_repo_path("src/no_such_file.rs", "README.md").is_some(), "a missing file under src/ is a lie");
+        assert!(bad_repo_path("src/no_such_dir/", "README.md").is_some());
+        assert!(bad_repo_path("src/check.rs", "README.md").is_none(), "it exists");
+        // `path:line` never reaches here: `citation` claims it first and checks the line.
+        assert!(bad_repo_path("check.rs", "src/doc.md").is_none(), "no slash, not a path claim");
+        assert!(bad_repo_path("cli.rs/../check.rs", "src/doc.md").is_none(), "relative to the doc's own directory");
+        for not_judged in [
+            "https://example.com/a.md",
+            "/etc/passwd.conf",
+            "~/x/y.rs",
+            "query::build_graph",
+            "src/*.rs",
+            "src/a.{h,c}",
+            "src/foo",
+            "nowhere/a.rs",
+            "a b/c.rs",
+        ] {
+            assert!(bad_repo_path(not_judged, "README.md").is_none(), "{} must not be judged", not_judged);
+        }
+    }
+}

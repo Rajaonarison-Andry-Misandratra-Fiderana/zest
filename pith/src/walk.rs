@@ -174,6 +174,40 @@ pub fn collect_pairs(root: &std::path::Path, opts: &Opts) -> Vec<(String, String
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Source files come back as (label, text, language); anything unsupported, anything
+    /// in a dependency cache, and anything over the size cap is left out.
+    #[test]
+    fn collect_pairs_reads_supported_source_only() {
+        let d = std::env::temp_dir().join("pith_walk_collect_pairs");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::create_dir_all(d.join("node_modules/dep")).unwrap();
+        std::fs::write(d.join("src/a.rs"), "fn a() {}\n").unwrap();
+        std::fs::write(d.join("src/b.py"), "def b():\n    pass\n").unwrap();
+        std::fs::write(d.join("notes.txt"), "not source\n").unwrap();
+        std::fs::write(d.join("node_modules/dep/x.js"), "function x() {}\n").unwrap();
+        std::fs::write(d.join("src/huge.c"), "/*".to_string() + &"x".repeat(MAX_FILE_BYTES) + "*/\n").unwrap();
+
+        let mut got: Vec<(String, Lang)> = collect_pairs(&d, &Opts::default())
+            .into_iter()
+            .map(|(label, src, lang)| {
+                assert!(!src.is_empty());
+                (label.rsplit('/').next().unwrap().to_string(), lang)
+            })
+            .collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(got, vec![("a.rs".to_string(), Lang::Rust), ("b.py".to_string(), Lang::Py)]);
+
+        let scoped = collect_pairs(&d, &Opts { path_glob: Some("b.py".into()), ..Opts::default() });
+        assert_eq!(scoped.len(), 1, "--path narrows the walk");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
 /// Absolute paths of files changed since `gitref` (staged, unstaged, and committed
 /// diff vs the ref). Returns None if git is unavailable or the ref is unknown, so
 /// the caller falls back to a full walk rather than silently searching nothing.

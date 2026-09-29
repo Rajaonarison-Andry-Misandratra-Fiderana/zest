@@ -511,3 +511,46 @@ fn dead_flags_build_conditions() {
     assert_eq!(guard("always"), None, "an include guard is not a build condition");
     assert_eq!(guard("onlyLinux").as_deref(), Some("//go:build linux"));
 }
+
+/// `locate_symbol` is what every edit resolves through: the real definition must come
+/// before its prototype, each with an exact span, and a near-miss name must not match.
+#[test]
+fn locate_symbol_finds_definitions_before_prototypes() {
+    use pith::lang::Lang;
+    use pith::query::locate_symbol;
+    let files = vec![
+        ("inc/m.h".to_string(), "int work(int a);\n".to_string(), Lang::C),
+        ("src/m.c".to_string(), "#include \"m.h\"\n\nint work(int a) {\n    return a + 1;\n}\n\nint work_more(void) { return 0; }\n".to_string(), Lang::C),
+    ];
+    let locs = locate_symbol(&files, "work");
+    assert_eq!(locs.len(), 2, "{:?}", locs.iter().map(|l| (&l.path, l.start_line)).collect::<Vec<_>>());
+    assert_eq!((locs[0].path.as_str(), locs[0].start_line, locs[0].end_line, locs[0].is_proto), ("src/m.c", 3, 5, false));
+    let (s, e) = locs[0].body.expect("a definition has a body");
+    assert_eq!(&files[1].1[s..e], "{\n    return a + 1;\n}");
+    assert_eq!(&files[1].1[locs[0].start_byte..locs[0].start_byte + 8], "int work");
+    assert!(locs[1].is_proto && locs[1].path == "inc/m.h" && locs[1].body.is_none());
+    assert!(locate_symbol(&files, "wor").is_empty(), "a prefix is not the name");
+}
+
+/// `find_all_defs` feeds `big`, grove's HEAVY and RISK: sizes are exact line spans,
+/// prototypes do not count, and the order is longest first, ties by site.
+#[test]
+fn find_all_defs_sizes_real_definitions_longest_first() {
+    use pith::lang::Lang;
+    use pith::query::find_all_defs;
+    let files = vec![
+        ("b.rs".to_string(), "fn short() {}\n\nfn long() {\n    let x = 1;\n    let y = 2;\n}\n".to_string(), Lang::Rust),
+        ("a.c".to_string(), "int proto(void);\nint two(void) {\n    return 2;\n}\nint one(void) { return 1; }\n".to_string(), Lang::C),
+    ];
+    let got: Vec<(String, String, usize, usize)> =
+        find_all_defs(&files).into_iter().map(|d| (d.name, d.path, d.line, d.lines)).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("long".to_string(), "b.rs".to_string(), 3, 4),
+            ("two".to_string(), "a.c".to_string(), 2, 3),
+            ("one".to_string(), "a.c".to_string(), 5, 1),
+            ("short".to_string(), "b.rs".to_string(), 1, 1),
+        ]
+    );
+}
