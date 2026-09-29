@@ -72,8 +72,9 @@ line are drawn below. Same question → one tool → act.
   a query for a bare ambiguous name answers as the UNION of them and says so
   (`'run' is defined 18 times … narrow with --path`). Take the hint — `--path <substr>`
   scopes it, `zest pith defs <name>` lists the namesakes.
-- **`dead` is source-level** — reachable from main/exports/callbacks/tests. It is not
-  `#ifdef`- or linker-aware; pair it with `--gc-sections` before deleting anything.
+- **`dead` is source-level** — reachable from main/exports/callbacks/tests. A definition
+  behind `#[cfg]`/`#if`/`//go:build` is flagged with its condition, not evaluated, and
+  the linker is not modelled; pair it with `--gc-sections` before deleting anything.
 - **Scope is the PROJECT, not your cwd.** Walks start at the git top-level, so an answer
   from a subdirectory is not silently missing the rest of the repo. `--here` scopes back
   down; `--path <substr>` scopes by name.

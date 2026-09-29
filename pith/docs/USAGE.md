@@ -384,7 +384,7 @@ pith dead --count            → 94
 ```
 
 **Scope, honestly:** source-level only. It does NOT expand macros, evaluate `#ifdef` /
-build features, or model the linker — so it's a **candidate list, not a proof** (pair
+build features (a definition behind one is flagged with the condition), or model the linker — so it's a **candidate list, not a proof** (pair
 with `ld --gc-sections`, which does the whole-program closure but false-positives on
 inlined code that `pith reachable` then rescues). Callbacks are covered; anything
 reached through a construct pith doesn't parse is not.

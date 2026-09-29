@@ -34,6 +34,10 @@ pub struct Entry {
     /// File-wide weak hints (`#include "x.h"`, glob imports), used only when a call's own
     /// hints decide nothing.
     pub weak: Vec<String>,
+    /// (definition line, the build condition it sits behind — `#[cfg(unix)]`, `#ifdef
+    /// X`, `//go:build linux`). Such a definition can be dead in THIS build and live in
+    /// another, so `dead` flags it instead of asserting it.
+    pub guards: Vec<(usize, String)>,
 }
 
 /// Deterministic content hash (std DefaultHasher is fixed-seed → stable across runs).
@@ -112,6 +116,11 @@ pub fn load() -> HashMap<u64, Entry> {
             Some("X") => e.exported.push(a.to_string()),
             Some("T") => e.tests.push(a.to_string()),
             Some("W") => e.weak = list(Some(a)),
+            Some("G") => {
+                if let Ok(ln) = a.parse() {
+                    e.guards.push((ln, it.collect::<Vec<_>>().join(" ")));
+                }
+            }
             _ => {}
         }
     }
@@ -146,6 +155,9 @@ pub fn save(entries: &HashMap<u64, Entry>) {
         }
         for name in &e.tests {
             out.push_str(&format!("T {}\n", name));
+        }
+        for (l, g) in &e.guards {
+            out.push_str(&format!("G {} {}\n", l, g));
         }
         if !e.weak.is_empty() {
             out.push_str(&format!("W {}\n", list(&e.weak)));

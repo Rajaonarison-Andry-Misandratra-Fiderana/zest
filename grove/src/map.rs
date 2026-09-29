@@ -582,7 +582,9 @@ fn emit_text(
     } else {
         let (shown, more) = cap(dead, 5);
         let s: Vec<String> = shown.iter().map(|(n, _, _)| n.clone()).collect();
-        println!("│ DEAD     {} unreachable: {}{}", dead.len(), s.join(", "), tail(more));
+        let guarded = dead.iter().filter(|(_, p, l)| g.guard(p, *l).is_some()).count();
+        let note = if guarded > 0 { format!(" ({} behind a build condition — may be live in another build)", guarded) } else { String::new() };
+        println!("│ DEAD     {} unreachable{}: {}{}", dead.len(), note, s.join(", "), tail(more));
     }
 
     println!("├─ DECIDE ──────────────────────────────────────────");

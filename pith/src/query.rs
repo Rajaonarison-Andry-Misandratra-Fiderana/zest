@@ -1206,6 +1206,8 @@ pub struct Graph {
     /// a qualifier, an import or an include named exactly one definition. Proximity
     /// alone is a guess; these are not, so repo-scale views can count them.
     hinted: HashSet<(String, String)>,
+    /// (definition path, line) → the build condition it sits behind. See `build_guard`.
+    guards: HashMap<(String, usize), String>,
 }
 
 /// Node key for a symbol defined in `path`. A homonym is only distinguishable by WHERE
@@ -1255,6 +1257,63 @@ fn has_test_attr(lines: &[&str], row: usize) -> bool {
         return false;
     }
     false
+}
+
+/// The build condition a definition sits behind, if any — the reason `dead` must not
+/// call it dead outright: it may be compiled only for another target, feature or
+/// platform, and pith sees one source tree, not one build.
+///
+/// Rust: a `#[cfg(…)]` / `#[cfg_attr(…)]` on the item or on any enclosing `mod`/`impl`
+/// (`cfg(test)` excluded — tests are roots already). C/C++: an enclosing `#if` /
+/// `#ifdef` / `#ifndef` / `#else`, include guards excluded. Go: a `//go:build` line.
+fn build_guard(fn_node: Node, src: &str, lines: &[&str], lang: Lang) -> Option<String> {
+    let bytes = src.as_bytes();
+    let short = |s: &str| {
+        let s = s.lines().next().unwrap_or("").trim();
+        if s.chars().count() > 60 { format!("{}…", s.chars().take(59).collect::<String>()) } else { s.to_string() }
+    };
+    match lang {
+        Lang::Rust => {
+            let mut n = Some(fn_node);
+            while let Some(cur) = n {
+                if matches!(cur.kind(), "function_item" | "mod_item" | "impl_item" | "trait_item") {
+                    let mut prev = cur.prev_sibling();
+                    while let Some(p) = prev.filter(|p| matches!(p.kind(), "attribute_item" | "line_comment" | "block_comment")) {
+                        let t = text(p, bytes);
+                        if (t.starts_with("#[cfg(") || t.starts_with("#[cfg_attr(")) && !t.starts_with("#[cfg(test)]") {
+                            return Some(short(t));
+                        }
+                        prev = p.prev_sibling();
+                    }
+                }
+                n = cur.parent();
+            }
+            None
+        }
+        Lang::C | Lang::Cpp => {
+            let mut n = fn_node.parent();
+            while let Some(cur) = n {
+                if matches!(cur.kind(), "preproc_if" | "preproc_ifdef" | "preproc_elif" | "preproc_else" | "preproc_elifdef") {
+                    let head = short(text(cur, bytes));
+                    let top = cur.parent().map(|p| p.kind() == "translation_unit").unwrap_or(false);
+                    // `#ifndef FOO_H` wrapping the whole file is an include guard, not a
+                    // build condition: everything in the header is always compiled.
+                    let include_guard = top && head.starts_with("#ifndef") && src[cur.end_byte()..].trim().is_empty();
+                    if !include_guard {
+                        return Some(if cur.kind() == "preproc_else" {
+                            cur.parent().map(|p| format!("{} (#else)", short(text(p, bytes)))).unwrap_or(head)
+                        } else {
+                            head
+                        });
+                    }
+                }
+                n = cur.parent();
+            }
+            None
+        }
+        Lang::Go => lines.iter().take(20).map(|l| l.trim()).find(|l| l.starts_with("//go:build") || l.starts_with("// +build")).map(short),
+        _ => None,
+    }
 }
 
 fn is_test_context(label: &str, fname: &str) -> bool {
@@ -1406,6 +1465,9 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
         for (name, line, _) in &e.defs {
             let k = own(name, label);
             g.defs.entry(k.clone()).or_insert((label.clone(), *line));
+            if let Some((_, guard)) = e.guards.iter().find(|(l, _)| l == line) {
+                g.guards.insert((label.clone(), *line), guard.clone());
+            }
             // Two ways to be a test: the path says so, or the definition carries a test
             // annotation. A Rust `mod tests` lives inside an ordinary `src/` file, so
             // without the second one its tests read as unreachable production code.
@@ -1452,7 +1514,8 @@ pub fn build_graph(files: &[(String, String, Lang)]) -> Graph {
 /// 7: calls inside Rust macro token trees · 8: …and the parenthesised group is matched
 ///    correctly, so those calls are actually found
 /// 9: definition containers + per-call resolution hints (qualifier, imports) stored
-pub const EXTRACTOR_VERSION: u32 = 9;
+/// 10: build conditions (`#[cfg]`, `#if`, `//go:build`) of each definition stored
+pub const EXTRACTOR_VERSION: u32 = 10;
 
 /// Parse one file and extract its (defs, edges) — the cacheable, path-independent unit.
 /// Calls are attributed to their enclosing function by byte-range containment (O(calls
@@ -1483,6 +1546,9 @@ fn extract_file(src: &str, lang: Lang, defs_q: Option<&Query>, calls_q: Option<&
                     let row = decl.start_position().row + 1;
                     if has_test_attr(&lines, fn_node.start_position().row + 1) {
                         e.tests.push(name.clone());
+                    }
+                    if let Some(g) = build_guard(fn_node, src, &lines, lang) {
+                        e.guards.push((row, g));
                     }
                     e.defs.push((name.clone(), row, crate::resolve::container(fn_node, decl, bytes, lang)));
                     funcs.push((fn_node.start_byte(), fn_node.end_byte(), name));
@@ -1994,6 +2060,12 @@ impl Graph {
     /// Where the node `key` is defined.
     pub fn def_of_key(&self, key: &str) -> Option<&(String, usize)> {
         self.defs.get(key)
+    }
+
+    /// The build condition the definition at `path:line` sits behind, if any —
+    /// `#[cfg(unix)]`, `#ifdef HAVE_X`, `//go:build linux`. Flagged, never evaluated.
+    pub fn guard(&self, path: &str, line: usize) -> Option<&str> {
+        self.guards.get(&(path.to_string(), line)).map(|s| s.as_str())
     }
 }
 

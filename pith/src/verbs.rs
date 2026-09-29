@@ -403,8 +403,9 @@ fn cap_join(names: &[&str], n: usize) -> String {
 /// `dead` — functions defined but NOT reachable from any entry point (main, a callback
 /// wired as a value, a test, or a `--root`). The transitive, entry-aware answer
 /// `callers` can't give: a function with callers is still dead if all its callers are.
-/// Source-level only — does NOT see `#ifdef`/build features or the linker; a candidate
-/// list to pair with `--gc-sections`, not a proof.
+/// Source-level only — build conditions (`#[cfg]`, `#if`, `//go:build`) are FLAGGED on
+/// each definition behind one, never evaluated, and the linker is not modelled; a
+/// candidate list to pair with `--gc-sections`, not a proof.
 pub fn run_dead(pairs: &Files, opts: &Opts) -> i32 {
     let g = query::build_graph(pairs);
     let (dead, reachable_n) = g.dead(&opts.roots);
@@ -412,11 +413,13 @@ pub fn run_dead(pairs: &Files, opts: &Opts) -> i32 {
         println!("{}", dead.len());
         return 0;
     }
+    let guarded = dead.iter().filter(|(_, p, l)| g.guard(p, *l).is_some()).count();
     eprintln!(
-        "pith dead: source-level unreachable from main/exports/callbacks/tests{} — {} reachable, {} dead. NOT #ifdef/linker-aware (pair with --gc-sections).",
+        "pith dead: source-level unreachable from main/exports/callbacks/tests{} — {} reachable, {} dead{}. Build conditions are flagged, not evaluated; not linker-aware (pair with --gc-sections).",
         if opts.roots.is_empty() { String::new() } else { format!("/{}", opts.roots.join("/")) },
         reachable_n,
-        dead.len()
+        dead.len(),
+        if guarded > 0 { format!(" ({} behind #[cfg]/#if — maybe live in another build)", guarded) } else { String::new() }
     );
     if dead.is_empty() {
         println!("(none)");
@@ -424,10 +427,17 @@ pub fn run_dead(pairs: &Files, opts: &Opts) -> i32 {
     }
     let shown = dead.len().min(opts.budget);
     for (name, p, l) in dead.iter().take(shown) {
+        let guard = g.guard(p, *l);
         if opts.json {
-            println!(r#"{{"symbol":"{}","site":"{}:{}"}}"#, name, p, l);
+            match guard {
+                Some(c) => println!(r#"{{"symbol":"{}","site":"{}:{}","guard":"{}"}}"#, name, p, l, c.replace('\\', "\\\\").replace('"', "\\\"")),
+                None => println!(r#"{{"symbol":"{}","site":"{}:{}"}}"#, name, p, l),
+            }
         } else {
-            println!("{}:{}: {}", p, l, name);
+            match guard {
+                Some(c) => println!("{}:{}: {}  [behind `{}` — may be live in another build]", p, l, name, c),
+                None => println!("{}:{}: {}", p, l, name),
+            }
         }
     }
     if dead.len() > shown {

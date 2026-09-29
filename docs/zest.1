@@ -126,7 +126,7 @@ and
 Two limits: a query for a name defined more than once answers as the UNION of them
 (pith says when this happens \(em scope with \fB\-\-path\fR), and
 .B dead
-is source\-level, not \fB#ifdef\fR\- or linker\-aware. The scope of every walk is the
+is source\-level: a definition behind \fB#[cfg]\fR, \fB#if\fR or \fB//go:build\fR is flagged with its condition (not evaluated), and it is not linker\-aware. The scope of every walk is the
 git top\-level, not the current directory;
 .B \-\-here
 scopes back down.

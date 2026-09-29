@@ -66,8 +66,9 @@ question.
   query for a bare ambiguous name answers as the UNION of them, and says so
   (`'run' is defined 18 times … narrow with --path`). Take the hint.
   `zest pith defs <name>` lists the namesakes.
-* **`dead` is source-level** (reachable from main/exports/callbacks/tests), not `#ifdef`-
-  or linker-aware. Confirm with `--gc-sections` before deleting.
+* **`dead` is source-level** (reachable from main/exports/callbacks/tests), build conditions
+  (`#[cfg]`, `#if`, `//go:build`) are flagged with the definition, not evaluated, and it
+  is not linker-aware. Confirm with `--gc-sections` before deleting.
 * **"No match" is an answer** (exit 1), not a failure — do not re-ask grep hoping for a
   different one. `peel regress` also refuses a dirty tree (exit 2): commit or stash.
 

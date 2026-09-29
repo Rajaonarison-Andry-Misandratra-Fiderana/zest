@@ -82,7 +82,8 @@ Two limits inside its own domain are worth knowing before you trust an answer.
 The call graph resolves by *name*, so homonyms merge: ask about a repo-wide
 `run` and you get every namesake's callers in one set — `zest pith defs run`
 lists them, `--path` scopes the sweep. And `dead` is source-level, computed from
-entry points, exports, callbacks and tests; it is not `#ifdef`- or linker-aware.
+entry points, exports, callbacks and tests; a definition behind `#[cfg(…)]`, `#if`/`#ifdef` or `//go:build` is flagged with
+its condition rather than evaluated, and it is not linker-aware.
 
 What's left is the part text search genuinely cannot do: reachability, callback
 wiring, blast radius with test coverage, mutation versus read, exact AST

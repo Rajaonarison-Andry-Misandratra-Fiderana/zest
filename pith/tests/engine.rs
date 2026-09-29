@@ -482,3 +482,32 @@ fn a_call_site_names_its_homonym() {
     // Settled edges are marked, so repo-scale views can trust them.
     assert!(g.edges_keyed().iter().any(|(_, to, p, _, settled)| *settled && *p == "app/src/main.rs" && to.contains("a/src/cli.rs")));
 }
+
+/// A definition behind a build condition may be dead in this build and live in
+/// another, so `dead` reports the condition with it — and an include guard is not one.
+#[test]
+fn dead_flags_build_conditions() {
+    use pith::lang::Lang;
+    use pith::query::build_graph;
+    let rs = "fn main() {}\n\n#[cfg(windows)]\nfn win_only() {}\n\n#[cfg(feature = \"x\")]\nmod extra {\n    fn inside() {}\n}\n\n#[cfg(test)]\nfn helper() {}\n\nfn plain() {}\n";
+    let c = "#ifndef M_H\n#define M_H\n#ifdef HAVE_EPOLL\nstatic int poll_epoll(void) { return 1; }\n#else\nstatic int poll_select(void) { return 0; }\n#endif\nstatic int always(void) { return 2; }\n#endif\n";
+    let go = "//go:build linux\n\npackage p\n\nfunc onlyLinux() {}\n";
+    let g = build_graph(&[
+        ("m.rs".into(), rs.into(), Lang::Rust),
+        ("m.c".into(), c.into(), Lang::C),
+        ("p.go".into(), go.into(), Lang::Go),
+    ]);
+    let (dead, _) = g.dead(&[]);
+    let guard = |n: &str| {
+        let (_, p, l) = dead.iter().find(|(name, _, _)| name == n).unwrap_or_else(|| panic!("{} not dead: {:?}", n, dead));
+        g.guard(p, *l).map(|s| s.to_string())
+    };
+    assert_eq!(guard("win_only").as_deref(), Some("#[cfg(windows)]"));
+    assert_eq!(guard("inside").as_deref(), Some("#[cfg(feature = \"x\")]"), "an enclosing cfg'd mod counts");
+    assert_eq!(guard("plain"), None);
+    assert_eq!(guard("helper"), None, "cfg(test) is not a build condition worth flagging");
+    assert_eq!(guard("poll_epoll").as_deref(), Some("#ifdef HAVE_EPOLL"));
+    assert_eq!(guard("poll_select").as_deref(), Some("#ifdef HAVE_EPOLL (#else)"));
+    assert_eq!(guard("always"), None, "an include guard is not a build condition");
+    assert_eq!(guard("onlyLinux").as_deref(), Some("//go:build linux"));
+}
