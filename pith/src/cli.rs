@@ -97,6 +97,8 @@ OPTIONS
     --plan F             edit: file with the edit plan ("-" or omitted = stdin)
     --check "cmd"        apply/edit: run cmd after the edit; roll back on non-zero exit
     --dry-run            apply/edit: print the change, don't write
+    --fmt                edit: format every touched file (rustfmt, gofmt, ruff/black,
+                         prettier, clang-format when .clang-format exists) before --check
     --decl               apply: replace the whole definition, not just the body
     --root <name>        dead/reachable: extra entry-point root (repeatable)
     -h, --help           this text
@@ -237,6 +239,7 @@ pub fn run(args: &[String]) -> i32 {
                 opts.check = args.get(i).cloned();
             }
             "--dry-run" => opts.dry_run = true,
+            "--fmt" => opts.fmt = true,
             "--decl" => opts.use_decl = true,
             "--root" => {
                 i += 1;

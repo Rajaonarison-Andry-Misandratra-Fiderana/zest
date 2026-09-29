@@ -726,6 +726,57 @@ pub fn run_check(cmd: &str) -> bool {
     matches!(Command::new("sh").arg("-c").arg(&wrapped).status(), Ok(s) if s.success())
 }
 
+/// The formatter for `path`, as a command line with the file last — or `None` when the
+/// language has no formatter pith knows, or the project has not opted into one.
+/// clang-format only runs under a `.clang-format`: its default style would rewrite a
+/// whole C file that was never formatted by it, which is not what an edit asked for.
+fn formatter_for(path: &str) -> Option<Vec<String>> {
+    let p = std::path::Path::new(path);
+    let up = |name: &str| p.ancestors().skip(1).map(|d| d.join(name)).find(|f| f.exists());
+    let on_path = |bin: &str| {
+        Command::new(bin).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok()
+    };
+    let v = |xs: &[&str]| Some(xs.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    match Lang::from_path(p)? {
+        Lang::Rust => {
+            // rustfmt defaults to edition 2015 and then rejects `async fn` and friends:
+            // the crate's own edition is the one its code parses under.
+            let edition = up("Cargo.toml")
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .and_then(|t| t.lines().find_map(|l| {
+                    let l = l.trim();
+                    l.strip_prefix("edition").map(|r| r.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string())
+                }))
+                .unwrap_or_else(|| "2021".to_string());
+            Some(vec!["rustfmt".into(), "--edition".into(), edition])
+        }
+        Lang::Go => v(&["gofmt", "-w"]),
+        Lang::Py => if on_path("ruff") { v(&["ruff", "format", "-q"]) } else { v(&["black", "-q"]) },
+        Lang::Js | Lang::Ts | Lang::Tsx => match up("node_modules/.bin/prettier") {
+            Some(local) => Some(vec![local.to_string_lossy().into_owned(), "--write".into(), "--log-level".into(), "warn".into()]),
+            None => v(&["prettier", "--write", "--log-level", "warn"]),
+        },
+        Lang::C | Lang::Cpp => up(".clang-format").and_then(|_| v(&["clang-format", "-i"])),
+        _ => None,
+    }
+}
+
+/// Format one file in place. `Ok(Some(tool))` = formatted, `Ok(None)` = nothing to run
+/// for it, `Err` = the formatter is missing or refused the file (the edit still stands;
+/// `--check` decides).
+fn format_file(path: &str) -> Result<Option<String>, String> {
+    let argv = match formatter_for(path) {
+        Some(a) => a,
+        None => return Ok(None),
+    };
+    let tool = argv[0].rsplit('/').next().unwrap_or(&argv[0]).to_string();
+    match Command::new(&argv[0]).args(&argv[1..]).arg(path).output() {
+        Ok(o) if o.status.success() => Ok(Some(tool)),
+        Ok(o) => Err(format!("{} failed: {}", tool, String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("").trim())),
+        Err(_) => Err(format!("{} is not installed", tool)),
+    }
+}
+
 // ── the CLI shim ────────────────────────────────────────────────────────────
 
 /// `edit --plan F [--check "cmd"] [--dry-run] [--path P]`
@@ -769,6 +820,15 @@ pub fn run_edit(pairs: &Files, opts: &Opts) -> i32 {
     if let Err(e) = write_changes(&changes) {
         eprintln!("pith edit: {}", e);
         return 2;
+    }
+    if opts.fmt {
+        for c in &changes {
+            match format_file(&c.path) {
+                Ok(Some(tool)) => eprintln!("pith edit: formatted {} ({})", c.path, tool),
+                Ok(None) => {}
+                Err(e) => eprintln!("pith edit: not formatted {}: {}", c.path, e),
+            }
+        }
     }
 
     if let Some(cmd) = &opts.check {

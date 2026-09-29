@@ -182,7 +182,9 @@ applied + verified: 4 edit(s) across 3 file(s) (check `cargo test` passed)
 Every op is resolved to a byte range *before* anything is written, so a wrong name
 aborts with the tree untouched. Then it all lands, the check runs once, and a failure
 restores every file — including deleting a `create`d file and the directories it had
-to make. Nothing partial ever survives.
+to make. Nothing partial ever survives. Add `--fmt` and every touched file goes
+through its formatter (rustfmt, gofmt, ruff/black, prettier, or clang-format when the
+project has a `.clang-format`) before the check, so plan text needs no hand-indenting.
 
 Afterwards, review your own work at the level you can act on:
 

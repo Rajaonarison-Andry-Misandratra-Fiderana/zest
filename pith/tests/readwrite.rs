@@ -445,3 +445,29 @@ fn expect_reads_the_same_with_or_without_quotes() {
     assert_eq!(run(&d, &["edit", "--plan", "n.txt"]).status.code(), Some(2));
     assert!(fs::read_to_string(d.join("src/m.rs")).unwrap().contains("/// Adds two integers."), "untouched");
 }
+
+/// `--fmt` runs the language's formatter on every touched file after the splice and
+/// before the check — so plan text need not be hand-indented — and a failed check still
+/// restores the original bytes, formatting included.
+#[test]
+fn edit_fmt_formats_what_it_touched() {
+    if Command::new("rustfmt").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("rustfmt not installed — skipping");
+        return;
+    }
+    let d = repo("fmt");
+    fs::write(d.join("Cargo.toml"), "[package]\nname = \"m\"\nedition = \"2021\"\n").unwrap();
+    let plan = d.join("plan.txt");
+    fs::write(&plan, "body helper\n<<<\n{ let x=add(1,2);   x*2 }\n>>>\n").unwrap();
+
+    let out = run(&d, &["edit", "--plan", plan.to_str().unwrap(), "--fmt"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("formatted src/m.rs (rustfmt)"), "{}", String::from_utf8_lossy(&out.stderr));
+    let now = fs::read_to_string(d.join("src/m.rs")).unwrap();
+    assert!(now.contains("    let x = add(1, 2);\n    x * 2\n"), "not formatted:\n{}", now);
+
+    fs::write(d.join("src/m.rs"), SRC).unwrap();
+    let out = run(&d, &["edit", "--plan", plan.to_str().unwrap(), "--fmt", "--check", "false"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(d.join("src/m.rs")).unwrap(), SRC, "rollback must undo the formatting too");
+}

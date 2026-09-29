@@ -80,6 +80,7 @@ pub struct Opts {
     pub plan: Option<String>,      // edit: file holding the multi-edit plan ("-" = stdin)
     pub check: Option<String>,     // apply: command to run; roll back if it fails
     pub dry_run: bool,     // apply: show the change, don't write
+    pub fmt: bool,         // edit: run the language's formatter on touched files before --check
     pub use_decl: bool,    // apply: replace the whole definition, not just the body
     pub roots: Vec<String>, // dead/reachable: extra entry-point roots (--root, repeatable)
     pub regex: bool,       // grep: treat pattern as a regex (alternation a|b|c, char classes, …)
@@ -101,6 +102,7 @@ impl Default for Opts {
             plan: None,
             check: None,
             dry_run: false,
+            fmt: false,
             use_decl: false,
             roots: Vec::new(),
             regex: false,
