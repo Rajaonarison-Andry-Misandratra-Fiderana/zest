@@ -47,16 +47,19 @@ pub fn content_hash(src: &str) -> u64 {
     h.finish()
 }
 
-/// Cache file for the current working directory (repos don't collide).
+/// Cache file for the current project (repos don't collide).
 fn cache_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
     let dir = base.join("pith");
     std::fs::create_dir_all(&dir).ok()?;
-    let cwd = std::env::current_dir().ok()?;
+    // Keyed by the PROJECT, which is what every walk covers: keyed by the cwd, a query
+    // from `src/` started cold with a cache of its own for the very same files.
+    let root = std::env::current_dir().ok()?.join(crate::walk::project_root());
+    let root = root.canonicalize().unwrap_or(root);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    cwd.hash(&mut h);
+    root.hash(&mut h);
     // The extractor's version is part of the name: content-keying alone would happily
     // serve an entry produced by an older, less complete extractor. See EXTRACTOR_VERSION.
     Some(dir.join(format!("graph{}-{:016x}.cache", crate::query::EXTRACTOR_VERSION, h.finish())))
